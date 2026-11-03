@@ -17,6 +17,7 @@ import logging
 import os
 from typing import Optional
 
+from mcp.server.transport_security import TransportSecuritySettings
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -26,6 +27,31 @@ logger = logging.getLogger("unifi-network-mcp")
 # Probes and health checks must not need a credential, or a load balancer cannot
 # tell a locked door from a dead process.
 UNAUTHENTICATED_PATHS = frozenset({"/health"})
+
+
+LOOPBACK_BIND_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def transport_security_for(bind_host: str) -> Optional[TransportSecuritySettings]:
+    """Host-header policy for the HTTP transport, chosen by the address bound.
+
+    mcp >= 1.30 installs a loopback-only Host allowlist when `FastMCP()` is
+    built with its default host, and `src/runtime.py` builds it that way before
+    `main.py` binds the configured host. Left alone, a server bound to 0.0.0.0
+    answered every remote client with `421 Misdirected Request`.
+
+    A loopback bind keeps the DNS-rebinding allowlist: a page in a local browser
+    is the threat it addresses. A non-loopback bind is meant to be reached by
+    name from other machines and is guarded by the bearer token, which a
+    rebinding page cannot supply; it gets no Host allowlist, as under mcp 1.21.
+    """
+    if bind_host in LOOPBACK_BIND_HOSTS:
+        return TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=["127.0.0.1:*", "localhost:*", "[::1]:*"],
+            allowed_origins=["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"],
+        )
+    return None
 
 
 def configured_token() -> Optional[str]:

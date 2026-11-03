@@ -35,7 +35,7 @@ from src.runtime import (
 from src.tool_index import register_tool, tool_index_handler
 from src.utils.config_helpers import parse_config_bool
 from src.utils.diagnostics import diagnostics_enabled, wrap_tool
-from src.utils.http_auth import BearerTokenMiddleware, configured_token
+from src.utils.http_auth import BearerTokenMiddleware, configured_token, transport_security_for
 from src.utils.lazy_tool_loader import setup_lazy_loading
 from src.utils.meta_tools import register_load_tools, register_meta_tools
 from src.utils.permissions import parse_permission  # noqa: E402
@@ -366,6 +366,9 @@ async def main_async():
         async def run_http():
             try:
                 server.settings.host = host
+                # Set alongside the bind host: the constructor's default is a
+                # loopback-only allowlist that refuses every remote client.
+                server.settings.transport_security = transport_security_for(host)
                 server.settings.port = port
                 server.settings.streamable_http_path = streamable_path
                 # Stateful sessions: the client gets an Mcp-Session-Id and can

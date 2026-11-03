@@ -9,7 +9,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
 import pytest
-from aioresponses import aioresponses
 
 from src.managers.connection_manager import (
     ConnectionManager,
@@ -17,154 +16,124 @@ from src.managers.connection_manager import (
     detect_with_retry,
 )
 
+BASE_URL = "https://192.168.1.1:443"
+OK_PAYLOAD = {"meta": {"rc": "ok"}, "data": []}
+
+
+class _FakeResponse:
+    """The slice of aiohttp's response the probe reads: status and json()."""
+
+    def __init__(self, outcome):
+        self._outcome = outcome
+
+    async def __aenter__(self):
+        if isinstance(self._outcome, BaseException):
+            raise self._outcome
+        return self
+
+    async def __aexit__(self, *exc_info):
+        return False
+
+    @property
+    def status(self):
+        return self._outcome[0]
+
+    async def json(self):
+        return self._outcome[1]
+
+
+class _FakeSession:
+    """Serves GETs by URL and records what was asked.
+
+    Stands in for aioresponses, whose 0.7.x releases cannot build an
+    aiohttp >= 3.14 ClientResponse (missing `stream_writer`): every mocked call
+    then raised TypeError inside the probe, which swallowed it, so the
+    "returns None" tests passed for the wrong reason.
+    """
+
+    def __init__(self, routes):
+        self.routes = routes
+        self.requested = []
+
+    def get(self, url, **kwargs):
+        self.requested.append(url)
+        return _FakeResponse(self.routes.get(url, (404, None)))
+
 
 class TestPathDetection:
     """Test suite for UniFi OS automatic detection (FR-001, FR-002, FR-003)."""
 
     @pytest.mark.asyncio
     async def test_detects_unifi_os_correctly(self):
-        """Test detection of UniFi OS when proxy endpoint succeeds.
+        """UniFi OS is detected when the proxy endpoint answers (FR-001, FR-010).
 
-        FR-001: System MUST probe /proxy/network/api/self/sites endpoint
-        FR-010: Detection MUST use /api/self/sites endpoint (lightweight)
-
-        Scenario:
-        - UniFi OS endpoint (/proxy/network/api/self/sites) returns 200 with valid JSON
-        - Standard endpoint should NOT be called (proxy succeeds first)
-
-        Expected: detect_unifi_os_proactively() returns True
+        The proxy path is probed first; the standard one is not needed.
         """
-        base_url = "https://192.168.1.1:443"
+        session = _FakeSession({f"{BASE_URL}/proxy/network/api/self/sites": (200, OK_PAYLOAD)})
 
-        with aioresponses() as mock:
-            # Mock UniFi OS endpoint to succeed
-            mock.get(
-                f"{base_url}/proxy/network/api/self/sites",
-                status=200,
-                payload={"meta": {"rc": "ok"}, "data": []},
-            )
+        result = await detect_unifi_os_proactively(session=session, base_url=BASE_URL, timeout=5)
 
-            async with aiohttp.ClientSession() as session:
-                result = await detect_unifi_os_proactively(session=session, base_url=base_url, timeout=5)
-
-            assert result is True, "Should detect UniFi OS when proxy endpoint succeeds"
+        assert result is True, "Should detect UniFi OS when proxy endpoint succeeds"
 
     @pytest.mark.asyncio
     async def test_detects_standard_controller(self):
-        """Test detection of standard controller when only direct path works.
+        """A standard controller is detected when only the direct path answers (FR-001)."""
+        session = _FakeSession(
+            {
+                f"{BASE_URL}/proxy/network/api/self/sites": (404, None),
+                f"{BASE_URL}/api/self/sites": (200, OK_PAYLOAD),
+            }
+        )
 
-        FR-001: System MUST probe both endpoints
+        result = await detect_unifi_os_proactively(session=session, base_url=BASE_URL, timeout=5)
 
-        Scenario:
-        - UniFi OS endpoint (/proxy/network/api/self/sites) fails with 404
-        - Standard endpoint (/api/self/sites) returns 200 with valid JSON
-
-        Expected: detect_unifi_os_proactively() returns False
-        """
-        base_url = "https://192.168.1.1:443"
-
-        with aioresponses() as mock:
-            # Mock UniFi OS endpoint to fail
-            mock.get(f"{base_url}/proxy/network/api/self/sites", status=404)
-
-            # Mock standard endpoint to succeed
-            mock.get(
-                f"{base_url}/api/self/sites",
-                status=200,
-                payload={"meta": {"rc": "ok"}, "data": []},
-            )
-
-            async with aiohttp.ClientSession() as session:
-                result = await detect_unifi_os_proactively(session=session, base_url=base_url, timeout=5)
-
-            assert result is False, "Should detect standard controller when only direct path works"
+        assert result is False, "Should detect standard controller when only direct path works"
 
     @pytest.mark.asyncio
     async def test_detection_failure_returns_none(self):
-        """Test detection returns None when both endpoints fail.
+        """None (fall back to aiounifi) when both endpoints fail."""
+        session = _FakeSession(
+            {
+                f"{BASE_URL}/proxy/network/api/self/sites": (404, None),
+                f"{BASE_URL}/api/self/sites": (404, None),
+            }
+        )
 
-        Scenario:
-        - UniFi OS endpoint fails (404)
-        - Standard endpoint fails (404)
+        result = await detect_unifi_os_proactively(session=session, base_url=BASE_URL, timeout=5)
 
-        Expected: detect_unifi_os_proactively() returns None (fallback to aiounifi)
-        """
-        base_url = "https://192.168.1.1:443"
-
-        with aioresponses() as mock:
-            # Mock both endpoints to fail
-            mock.get(f"{base_url}/proxy/network/api/self/sites", status=404)
-
-            mock.get(f"{base_url}/api/self/sites", status=404)
-
-            async with aiohttp.ClientSession() as session:
-                result = await detect_unifi_os_proactively(session=session, base_url=base_url, timeout=5)
-
-            assert result is None, "Should return None when both endpoints fail"
+        assert result is None, "Should return None when both endpoints fail"
+        # Without this, a probe that crashed before sending anything would
+        # also return None and the test would pass for the wrong reason.
+        assert set(session.requested) == set(session.routes)
 
     @pytest.mark.asyncio
     async def test_both_paths_succeed_prefers_direct(self):
-        """Test that when both paths succeed, detection prefers direct (FR-012).
+        """When both paths answer, the direct path is preferred (FR-012)."""
+        session = _FakeSession(
+            {
+                f"{BASE_URL}/proxy/network/api/self/sites": (200, OK_PAYLOAD),
+                f"{BASE_URL}/api/self/sites": (200, OK_PAYLOAD),
+            }
+        )
 
-        FR-012: If both paths succeed (ambiguous), system MUST prefer direct paths
+        result = await detect_unifi_os_proactively(session=session, base_url=BASE_URL, timeout=5)
 
-        Scenario:
-        - Both UniFi OS and standard endpoints return 200 with valid JSON
-
-        Expected: detect_unifi_os_proactively() returns False (prefers direct)
-        """
-        base_url = "https://192.168.1.1:443"
-
-        with aioresponses() as mock:
-            # Mock both endpoints to succeed
-            mock.get(
-                f"{base_url}/proxy/network/api/self/sites",
-                status=200,
-                payload={"meta": {"rc": "ok"}, "data": []},
-            )
-
-            mock.get(
-                f"{base_url}/api/self/sites",
-                status=200,
-                payload={"meta": {"rc": "ok"}, "data": []},
-            )
-
-            async with aiohttp.ClientSession() as session:
-                result = await detect_unifi_os_proactively(session=session, base_url=base_url, timeout=5)
-
-            assert result is False, "Should prefer direct path when both succeed (FR-012)"
+        assert result is False, "Should prefer direct path when both succeed (FR-012)"
 
     @pytest.mark.asyncio
     async def test_detection_timeout_handling(self):
-        """Test that detection handles timeouts gracefully (SC-002, SC-005).
+        """Timeouts on both endpoints yield None, not an exception (SC-002, SC-005)."""
+        session = _FakeSession(
+            {
+                f"{BASE_URL}/proxy/network/api/self/sites": asyncio.TimeoutError("Request timeout"),
+                f"{BASE_URL}/api/self/sites": asyncio.TimeoutError("Request timeout"),
+            }
+        )
 
-        SC-002: Detection must complete within 5 seconds
-        SC-005: Detection adds ≤2 seconds to connection time
+        result = await detect_unifi_os_proactively(session=session, base_url=BASE_URL, timeout=5)
 
-        Scenario:
-        - GET requests raise asyncio.TimeoutError
-
-        Expected: detect_unifi_os_proactively() returns None
-        """
-        base_url = "https://192.168.1.1:443"
-
-        with aioresponses() as mock:
-            # Mock timeout on UniFi OS endpoint
-            mock.get(
-                f"{base_url}/proxy/network/api/self/sites",
-                exception=asyncio.TimeoutError("Request timeout"),
-            )
-
-            # Mock timeout on standard endpoint
-            mock.get(
-                f"{base_url}/api/self/sites",
-                exception=asyncio.TimeoutError("Request timeout"),
-            )
-
-            async with aiohttp.ClientSession() as session:
-                result = await detect_unifi_os_proactively(session=session, base_url=base_url, timeout=5)
-
-            assert result is None, "Should return None when requests timeout"
+        assert result is None, "Should return None when requests timeout"
+        assert set(session.requested) == set(session.routes)
 
     @pytest.mark.asyncio
     async def test_detection_retries_with_exponential_backoff(self):
