@@ -12,6 +12,7 @@ from aiounifi.models.configuration import Configuration
 
 from src.bootstrap import ALLOWED_SITES  # Site whitelist (None = ALL)
 from src.exceptions import ControllerRefusedError
+from src.utils.request_paths import check_request_path, site_slug
 
 logger = logging.getLogger("unifi-network-mcp")
 
@@ -628,10 +629,20 @@ class ConnectionManager:
                 error, and the whole request is serialised so a concurrent call
                 cannot observe the swapped site.
         """
+        # Every manager reaches the controller through here, so this is the one
+        # place a re-targeting path or site can be refused for all of them --
+        # before connecting, so a refused path never touches the controller.
+        check_request_path(api_request.path)
+
         if not await self.ensure_connected() or not self.controller:
             raise ConnectionError("Unifi Controller is not connected.")
 
+        # Resolved after connecting: the display-name map is loaded there.
+        # aiounifi places the slug in the path (`/api/s/<slug>`, V2
+        # `/v2/api/site/<slug>`), so it gets the same treatment as an id.
         target_slug = self.resolve_slug(site)
+        if target_slug:
+            site_slug(target_slug)
 
         async with self._request_lock:
             previous_site = self.site
@@ -795,6 +806,7 @@ class ConnectionManager:
 
         Applies to `/api/self/sites`, `/api/stat/admin` and `/status`.
         """
+        check_request_path(path)
         if not await self.ensure_connected() or not self._aiohttp_session:
             raise ConnectionError("Unifi Controller is not connected.")
 
@@ -819,10 +831,11 @@ class ConnectionManager:
         binary download through `request()` silently yields an empty dict. This
         goes straight to the session instead.
         """
+        check_request_path(path)
         if not await self.ensure_connected() or not self._aiohttp_session:
             raise ConnectionError("Unifi Controller is not connected.")
 
-        target_slug = self.resolve_slug(site) or self.site
+        target_slug = site_slug(self.resolve_slug(site) or self.site)
         prefix = "/proxy/network" if self._unifi_os_override else ""
         url = f"{self.url_base}{prefix}/api/s/{target_slug}{path}"
         try:

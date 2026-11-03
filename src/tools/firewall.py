@@ -14,6 +14,7 @@ from src.exceptions import (
 from src.runtime import config, firewall_manager, network_manager, server, system_manager
 from src.utils.confirmation import create_preview, should_auto_confirm, toggle_preview, update_preview
 from src.utils.permissions import parse_permission  # CORRECTED import name
+from src.utils.request_paths import object_id
 from src.utils.site_context import inject_site_metadata, resolve_site_context
 from src.validator_registry import UniFiValidatorRegistry  # Added
 
@@ -238,6 +239,9 @@ async def toggle_firewall_policy(
         }
 
     try:
+        # This tool runs its own lookup before the manager does, so the id is
+        # checked here too; a malformed id is named as such, not "not found".
+        policy_id = object_id(policy_id, "firewall policy")
         site_id, site_name, site_slug = await resolve_site_context(site, system_manager)
         policies = await firewall_manager.get_firewall_policies(include_predefined=True, site=site_slug)
         policy_obj = next((p for p in policies if p.id == policy_id), None)

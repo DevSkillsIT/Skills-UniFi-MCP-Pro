@@ -12,6 +12,8 @@ exception" means "accepted": a UniFi refusal arrives as `rc: "error"` with a
 import logging
 from typing import Any, Dict, List, Optional
 
+from src.utils.request_paths import object_id
+
 from .base_manager import SiteScopedManager
 
 logger = logging.getLogger("unifi-network-mcp")
@@ -79,6 +81,7 @@ class RoutingManager(SiteScopedManager):
         Returns:
             Route object, or None when no route carries that id.
         """
+        route_id = object_id(route_id, "static route")
         try:
             routes = await self.get_routes(site=site)
             route = next((r for r in routes if r.get("_id") == route_id), None)
@@ -167,6 +170,7 @@ class RoutingManager(SiteScopedManager):
         Returns:
             True when the controller accepted the update.
         """
+        route_id = object_id(route_id, "static route")
         target = self._target_site(site)
         try:
             current = await self.get_route_details(route_id, site=site)
@@ -187,7 +191,7 @@ class RoutingManager(SiteScopedManager):
                 payload["enabled"] = enabled
 
             response = await self._request(
-                "put", f"/rest/routing/{route_id}", payload, site=site, return_raw=True
+                "put", f"/rest/routing/{object_id(route_id, 'static route')}", payload, site=site, return_raw=True
             )
             if not self._succeeded(response):
                 message = (response or {}).get("meta", {}).get("msg", "unknown error")
@@ -211,9 +215,10 @@ class RoutingManager(SiteScopedManager):
         Returns:
             True when the controller accepted the deletion.
         """
+        route_id = object_id(route_id, "static route")
         target = self._target_site(site)
         try:
-            response = await self._request("delete", f"/rest/routing/{route_id}", site=site, return_raw=True)
+            response = await self._request("delete", f"/rest/routing/{object_id(route_id, 'static route')}", site=site, return_raw=True)
             if not self._succeeded(response):
                 message = (response or {}).get("meta", {}).get("msg", "unknown error")
                 logger.error(f"Delete refused for route {route_id} on {target}: {message}")

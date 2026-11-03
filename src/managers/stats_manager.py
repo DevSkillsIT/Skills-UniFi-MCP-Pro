@@ -27,10 +27,12 @@ from aiounifi.models.dpi_restriction_app import DPIRestrictionApp
 from aiounifi.models.dpi_restriction_group import DPIRestrictionGroup
 from aiounifi.models.event import Event
 
+from src.utils.request_paths import report_name
+
 from .base_manager import SiteScopedManager
-from .radio_projection import radio_view, ssid_view
 from .client_manager import ClientManager
 from .connection_manager import ConnectionManager
+from .radio_projection import radio_view, ssid_view
 
 logger = logging.getLogger("unifi-network-mcp")
 
@@ -110,12 +112,13 @@ class StatsManager(SiteScopedManager):
         extra: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
         """POST a /stat/report/* query and return its rows."""
+        scale_and_target = report_name(scale_and_target)
         start, end = _window_ms(duration_hours)
         payload: Dict[str, Any] = {"attrs": attrs, "start": start, "end": end}
         if extra:
             payload.update(extra)
         try:
-            rows = await self._list("post", f"/stat/report/{scale_and_target}", payload, site=site)
+            rows = await self._list("post", f"/stat/report/{report_name(scale_and_target)}", payload, site=site)
             return [r for r in rows if isinstance(r, dict)]
         except Exception as e:
             logger.error(f"Report {scale_and_target} failed (site={self._target_site(site)}): {e}")

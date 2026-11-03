@@ -18,6 +18,8 @@ from typing import Any, Dict, List, Optional
 
 from aiounifi.models.wlan import Wlan
 
+from src.utils.request_paths import object_id
+
 from ..exceptions import ControllerRefusedError
 from .base_manager import SiteScopedManager
 
@@ -52,6 +54,7 @@ class NetworkManager(SiteScopedManager):
 
     async def get_network_details(self, network_id: str, site: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Find one network by id on the target site."""
+        network_id = object_id(network_id, "network")
         networks = await self.get_networks(site=site)
         network = next((n for n in networks if n.get("_id") == network_id), None)
         if not network:
@@ -90,6 +93,7 @@ class NetworkManager(SiteScopedManager):
         definition is fetched and merged; sending only the changed keys would
         clear everything else.
         """
+        network_id = object_id(network_id, "network")
         target = self._target_site(site)
         if not update_data:
             logger.warning(f"No update data provided for network {network_id}.")
@@ -103,7 +107,7 @@ class NetworkManager(SiteScopedManager):
 
             merged = {**existing, **update_data}
             response = await self._request(
-                "put", f"/rest/networkconf/{network_id}", merged, site=site, return_raw=True
+                "put", f"/rest/networkconf/{object_id(network_id, 'network')}", merged, site=site, return_raw=True
             )
             self._connection._invalidate_cache(f"{CACHE_PREFIX_NETWORKS}_{target}")
 
@@ -118,10 +122,11 @@ class NetworkManager(SiteScopedManager):
 
     async def delete_network(self, network_id: str, site: Optional[str] = None) -> bool:
         """Delete a network from the target site."""
+        network_id = object_id(network_id, "network")
         target = self._target_site(site)
         try:
             response = await self._request(
-                "delete", f"/rest/networkconf/{network_id}", site=site, return_raw=True
+                "delete", f"/rest/networkconf/{object_id(network_id, 'network')}", site=site, return_raw=True
             )
             self._connection._invalidate_cache(f"{CACHE_PREFIX_NETWORKS}_{target}")
             self._require_ok(response, f"delete network {network_id}", site)
@@ -156,6 +161,7 @@ class NetworkManager(SiteScopedManager):
 
     async def get_wlan_details(self, wlan_id: str, site: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Find one WLAN by id on the target site, as a plain dict."""
+        wlan_id = object_id(wlan_id, "WLAN")
         wlans = await self.get_wlans(site=site)
         wlan = next((w for w in wlans if w.id == wlan_id), None)
         if not wlan:
@@ -221,6 +227,7 @@ class NetworkManager(SiteScopedManager):
 
     async def update_wlan(self, wlan_id: str, update_data: Dict[str, Any], site: Optional[str] = None) -> bool:
         """Update a WLAN by merging the changes onto its current definition."""
+        wlan_id = object_id(wlan_id, "WLAN")
         target = self._target_site(site)
         if not update_data:
             logger.warning(f"No update data provided for WLAN {wlan_id}.")
@@ -233,7 +240,7 @@ class NetworkManager(SiteScopedManager):
                 return False
 
             merged = {**existing, **update_data}
-            response = await self._request("put", f"/rest/wlanconf/{wlan_id}", merged, site=site, return_raw=True)
+            response = await self._request("put", f"/rest/wlanconf/{object_id(wlan_id, 'WLAN')}", merged, site=site, return_raw=True)
             self._connection._invalidate_cache(f"{CACHE_PREFIX_WLANS}_{target}")
 
             self._require_ok(response, f"update WLAN {wlan_id}", site)
@@ -247,9 +254,10 @@ class NetworkManager(SiteScopedManager):
 
     async def delete_wlan(self, wlan_id: str, site: Optional[str] = None) -> bool:
         """Delete a wireless network from the target site."""
+        wlan_id = object_id(wlan_id, "WLAN")
         target = self._target_site(site)
         try:
-            response = await self._request("delete", f"/rest/wlanconf/{wlan_id}", site=site, return_raw=True)
+            response = await self._request("delete", f"/rest/wlanconf/{object_id(wlan_id, 'WLAN')}", site=site, return_raw=True)
             self._connection._invalidate_cache(f"{CACHE_PREFIX_WLANS}_{target}")
             self._require_ok(response, f"delete WLAN {wlan_id}", site)
             logger.info(f"WLAN {wlan_id} deleted from site {target}.")

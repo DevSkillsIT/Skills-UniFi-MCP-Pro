@@ -46,7 +46,7 @@ COUNTRY = {
 def _device(device_type="uap", radio_table=None):
     device = MagicMock()
     device.raw = {
-        "_id": "dev123",
+        "_id": "5f00000000000000000000d1",
         "mac": "aa:bb:cc:dd:ee:ff",
         "name": "AP-Test",
         "type": device_type,
@@ -139,7 +139,7 @@ class TestRadioWrite:
 
         api_request = manager._connection.request.call_args[0][0]
         assert api_request.method.lower() == "put"
-        assert api_request.path == "/rest/device/dev123"
+        assert api_request.path == "/rest/device/5f00000000000000000000d1"
 
         # The controller replaces the whole table, so the untouched radio has to
         # travel with the changed one or its settings are cleared.

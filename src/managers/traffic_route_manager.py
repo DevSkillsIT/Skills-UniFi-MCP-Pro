@@ -17,6 +17,8 @@ mutates connection state.
 import logging
 from typing import Any, Dict, List, Optional
 
+from src.utils.request_paths import object_id
+
 from .base_manager import SiteScopedManager
 
 logger = logging.getLogger("unifi-network-mcp")
@@ -104,6 +106,7 @@ class TrafficRouteManager(SiteScopedManager):
 
     async def get_traffic_route_details(self, route_id: str, site: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Find one traffic route by its `_id` on the target site."""
+        route_id = object_id(route_id, "traffic route")
         try:
             routes = await self.get_traffic_routes(site=site)
             route = next((r for r in routes if r.get("_id") == route_id), None)
@@ -178,6 +181,7 @@ class TrafficRouteManager(SiteScopedManager):
                 `kill_switch=`). A value of None means "leave this field alone",
                 which is why None is skipped rather than written.
         """
+        route_id = object_id(route_id, "traffic route")
         merged: Dict[str, Any] = dict(updates or {})
         merged.update({k: v for k, v in field_updates.items() if v is not None})
         if not merged:
@@ -195,7 +199,7 @@ class TrafficRouteManager(SiteScopedManager):
             payload.update(merged)
 
             response = await self._request_v2(
-                "put", f"/trafficroutes/{route_id}", payload, site=site, return_raw=True
+                "put", f"/trafficroutes/{object_id(route_id, 'traffic route')}", payload, site=site, return_raw=True
             )
             if not self._succeeded(response):
                 logger.error(
@@ -230,10 +234,11 @@ class TrafficRouteManager(SiteScopedManager):
 
     async def delete_traffic_route(self, route_id: str, site: Optional[str] = None) -> bool:
         """Delete a traffic route by ID from the target site."""
+        route_id = object_id(route_id, "traffic route")
         target = self._target_site(site)
         try:
             response = await self._request_v2(
-                "delete", f"/trafficroutes/{route_id}", site=site, return_raw=True
+                "delete", f"/trafficroutes/{object_id(route_id, 'traffic route')}", site=site, return_raw=True
             )
             if not self._succeeded(response):
                 logger.error(

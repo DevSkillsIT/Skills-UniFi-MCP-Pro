@@ -51,8 +51,8 @@ class TestUsergroupManager:
     async def test_get_usergroups_returns_list(self, usergroup_manager, mock_connection):
         """Test get_usergroups returns a list of user groups."""
         mock_groups = [
-            {"_id": "g1", "name": "Default", "qos_rate_max_down": -1},
-            {"_id": "g2", "name": "Limited", "qos_rate_max_down": 10000},
+            {"_id": "5f00000000000000000000b1", "name": "Default", "qos_rate_max_down": -1},
+            {"_id": "5f00000000000000000000b2", "name": "Limited", "qos_rate_max_down": 10000},
         ]
         mock_connection.request.return_value = mock_groups
 
@@ -77,13 +77,13 @@ class TestUsergroupManager:
     async def test_get_usergroups_handles_dict_response(self, usergroup_manager, mock_connection):
         """Test get_usergroups unwraps a full envelope instead of treating it as a group."""
         mock_connection.request.return_value = {
-            "data": [{"_id": "g1", "name": "Test"}],
+            "data": [{"_id": "5f00000000000000000000b1", "name": "Test"}],
             "meta": {"rc": "ok"},
         }
 
         groups = await usergroup_manager.get_usergroups()
 
-        assert groups == [{"_id": "g1", "name": "Test"}]
+        assert groups == [{"_id": "5f00000000000000000000b1", "name": "Test"}]
 
     @pytest.mark.asyncio
     async def test_get_usergroups_handles_error(self, usergroup_manager, mock_connection):
@@ -121,12 +121,12 @@ class TestUsergroupManager:
     async def test_get_usergroup_details_found(self, usergroup_manager, mock_connection):
         """Test get_usergroup_details returns group when found."""
         mock_groups = [
-            {"_id": "g1", "name": "Default"},
-            {"_id": "g2", "name": "Limited"},
+            {"_id": "5f00000000000000000000b1", "name": "Default"},
+            {"_id": "5f00000000000000000000b2", "name": "Limited"},
         ]
         mock_connection.request.return_value = mock_groups
 
-        group = await usergroup_manager.get_usergroup_details("g2")
+        group = await usergroup_manager.get_usergroup_details("5f00000000000000000000b2")
 
         assert group is not None
         assert group["name"] == "Limited"
@@ -134,9 +134,9 @@ class TestUsergroupManager:
     @pytest.mark.asyncio
     async def test_get_usergroup_details_not_found(self, usergroup_manager, mock_connection):
         """Test get_usergroup_details returns None when not found."""
-        mock_connection.request.return_value = [{"_id": "g1"}]
+        mock_connection.request.return_value = [{"_id": "5f00000000000000000000b1"}]
 
-        group = await usergroup_manager.get_usergroup_details("nonexistent")
+        group = await usergroup_manager.get_usergroup_details("5f00000000000000000000fe")
 
         assert group is None
 
@@ -219,12 +219,12 @@ class TestUsergroupManager:
     async def test_update_usergroup_success(self, usergroup_manager, mock_connection):
         """Test update_usergroup with valid parameters."""
         mock_connection.request.side_effect = [
-            [{"_id": "g1", "name": "Old Name", "qos_rate_max_up": 999}],  # get_usergroups
+            [{"_id": "5f00000000000000000000b1", "name": "Old Name", "qos_rate_max_up": 999}],  # get_usergroups
             {"meta": {"rc": "ok"}, "data": []},  # update response
         ]
 
         result = await usergroup_manager.update_usergroup(
-            "g1", {"name": "New Name", "down_limit_kbps": 5000}
+            "5f00000000000000000000b1", {"name": "New Name", "down_limit_kbps": 5000}
         )
 
         assert result is True
@@ -236,11 +236,11 @@ class TestUsergroupManager:
     async def test_update_usergroup_preserves_unmentioned_fields(self, usergroup_manager, mock_connection):
         """PUT replaces the whole object, so untouched fields must be resent."""
         mock_connection.request.side_effect = [
-            [{"_id": "g1", "name": "Old", "qos_rate_max_up": 999}],
+            [{"_id": "5f00000000000000000000b1", "name": "Old", "qos_rate_max_up": 999}],
             {"meta": {"rc": "ok"}, "data": []},
         ]
 
-        await usergroup_manager.update_usergroup("g1", {"name": "New"})
+        await usergroup_manager.update_usergroup("5f00000000000000000000b1", {"name": "New"})
 
         api_request, _ = self._request_call(mock_connection, 1)
         assert api_request.data["qos_rate_max_up"] == 999
@@ -252,16 +252,16 @@ class TestUsergroupManager:
         """Test update_usergroup returns False when group not found."""
         mock_connection.request.return_value = []  # No groups
 
-        result = await usergroup_manager.update_usergroup("nonexistent", {"name": "Test"})
+        result = await usergroup_manager.update_usergroup("5f00000000000000000000fe", {"name": "Test"})
 
         assert result is False
 
     @pytest.mark.asyncio
     async def test_update_usergroup_no_updates(self, usergroup_manager, mock_connection):
         """Test update_usergroup returns False when no updates provided."""
-        mock_connection.request.return_value = [{"_id": "g1", "name": "Test"}]
+        mock_connection.request.return_value = [{"_id": "5f00000000000000000000b1", "name": "Test"}]
 
-        result = await usergroup_manager.update_usergroup("g1", {})
+        result = await usergroup_manager.update_usergroup("5f00000000000000000000b1", {})
 
         assert result is False
 
@@ -269,11 +269,11 @@ class TestUsergroupManager:
     async def test_update_usergroup_invalidates_cache(self, usergroup_manager, mock_connection):
         """Test update_usergroup invalidates the cache."""
         mock_connection.request.side_effect = [
-            [{"_id": "g1", "name": "Test"}],
+            [{"_id": "5f00000000000000000000b1", "name": "Test"}],
             {"meta": {"rc": "ok"}, "data": []},
         ]
 
-        await usergroup_manager.update_usergroup("g1", {"name": "Updated"})
+        await usergroup_manager.update_usergroup("5f00000000000000000000b1", {"name": "Updated"})
 
         mock_connection._invalidate_cache.assert_called_once_with("usergroups_default")
 
@@ -281,11 +281,11 @@ class TestUsergroupManager:
     async def test_update_usergroup_handles_error(self, usergroup_manager, mock_connection):
         """Test update_usergroup returns False on error."""
         mock_connection.request.side_effect = [
-            [{"_id": "g1", "name": "Test"}],  # get_usergroups succeeds
+            [{"_id": "5f00000000000000000000b1", "name": "Test"}],  # get_usergroups succeeds
             Exception("API error"),  # update fails
         ]
 
-        result = await usergroup_manager.update_usergroup("g1", {"name": "New"})
+        result = await usergroup_manager.update_usergroup("5f00000000000000000000b1", {"name": "New"})
 
         assert result is False
 
@@ -293,11 +293,11 @@ class TestUsergroupManager:
     async def test_update_usergroup_reports_controller_refusal(self, usergroup_manager, mock_connection):
         """A refusal envelope on the write is reported as failure."""
         mock_connection.request.side_effect = [
-            [{"_id": "g1", "name": "Test"}],
+            [{"_id": "5f00000000000000000000b1", "name": "Test"}],
             {"meta": {"rc": "error", "msg": "api.err.NoPermission"}},
         ]
 
-        result = await usergroup_manager.update_usergroup("g1", {"name": "New"})
+        result = await usergroup_manager.update_usergroup("5f00000000000000000000b1", {"name": "New"})
 
         assert result is False
         mock_connection._invalidate_cache.assert_not_called()
@@ -307,11 +307,11 @@ class TestUsergroupManager:
         """Test delete_usergroup hits the rest endpoint for the target site."""
         mock_connection.request.return_value = {"meta": {"rc": "ok"}, "data": []}
 
-        result = await usergroup_manager.delete_usergroup("g1", site="branch")
+        result = await usergroup_manager.delete_usergroup("5f00000000000000000000b1", site="branch")
 
         assert result is True
         api_request, kwargs = self._request_call(mock_connection)
-        assert api_request.path == "/rest/usergroup/g1"
+        assert api_request.path == "/rest/usergroup/5f00000000000000000000b1"
         assert api_request.method == "delete"
         assert kwargs["site"] == "branch"
         mock_connection._invalidate_cache.assert_called_once_with("usergroups_branch")
@@ -321,7 +321,7 @@ class TestUsergroupManager:
         """A refusal envelope on delete is reported as failure."""
         mock_connection.request.return_value = {"meta": {"rc": "error", "msg": "api.err.NoPermission"}}
 
-        result = await usergroup_manager.delete_usergroup("g1")
+        result = await usergroup_manager.delete_usergroup("5f00000000000000000000b1")
 
         assert result is False
 
@@ -330,6 +330,6 @@ class TestUsergroupManager:
         """Test delete_usergroup returns False on error."""
         mock_connection.request.side_effect = Exception("API error")
 
-        result = await usergroup_manager.delete_usergroup("g1")
+        result = await usergroup_manager.delete_usergroup("5f00000000000000000000b1")
 
         assert result is False

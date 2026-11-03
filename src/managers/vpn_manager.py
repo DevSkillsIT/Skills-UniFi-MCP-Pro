@@ -16,6 +16,8 @@ would be a side door for creating or deleting ordinary LANs.
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 
+from src.utils.request_paths import object_id
+
 from .base_manager import SiteScopedManager
 
 logger = logging.getLogger("unifi-network-mcp")
@@ -165,6 +167,7 @@ class VpnManager(SiteScopedManager):
         Returns:
             VPN client details if found, None otherwise
         """
+        client_id = object_id(client_id, "VPN client")
         vpn_clients = await self.get_vpn_clients(site=site)
         client = next((c for c in vpn_clients if c.get("_id") == client_id), None)
         if not client:
@@ -181,6 +184,7 @@ class VpnManager(SiteScopedManager):
         Returns:
             VPN server details if found, None otherwise
         """
+        server_id = object_id(server_id, "VPN server")
         vpn_servers = await self.get_vpn_servers(site=site)
         server = next((s for s in vpn_servers if s.get("_id") == server_id), None)
         if not server:
@@ -201,6 +205,7 @@ class VpnManager(SiteScopedManager):
         Returns:
             VPN configuration if found, None otherwise
         """
+        config_id = object_id(config_id, "VPN configuration")
         configs = await self.get_vpn_configs(site=site)
         config = next((c for c in configs if c.get("_id") == config_id), None)
         if not config:
@@ -276,6 +281,7 @@ class VpnManager(SiteScopedManager):
         Returns:
             True when the controller accepted the update.
         """
+        config_id = object_id(config_id, "VPN configuration")
         target = self._target_site(site)
         try:
             networks = await self._get_all_network_configs(site=site)
@@ -288,7 +294,7 @@ class VpnManager(SiteScopedManager):
             merged_data.update(update_data)
 
             response = await self._request(
-                "put", f"/rest/networkconf/{config_id}", merged_data, site=site, return_raw=True
+                "put", f"/rest/networkconf/{object_id(config_id, 'VPN configuration')}", merged_data, site=site, return_raw=True
             )
             if not self._succeeded(response):
                 message = (response or {}).get("meta", {}).get("msg", "unknown error")
@@ -312,6 +318,7 @@ class VpnManager(SiteScopedManager):
         Returns:
             True when the controller accepted the deletion.
         """
+        config_id = object_id(config_id, "VPN configuration")
         target = self._target_site(site)
         try:
             config = await self.get_vpn_config_details(config_id, site=site)
@@ -320,7 +327,7 @@ class VpnManager(SiteScopedManager):
                 return False
 
             response = await self._request(
-                "delete", f"/rest/networkconf/{config_id}", site=site, return_raw=True
+                "delete", f"/rest/networkconf/{object_id(config_id, 'VPN configuration')}", site=site, return_raw=True
             )
             if not self._succeeded(response):
                 message = (response or {}).get("meta", {}).get("msg", "unknown error")

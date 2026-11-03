@@ -12,6 +12,8 @@ from typing import Any, Dict, List, Optional
 
 from aiounifi.models.device import Device
 
+from src.utils.request_paths import InvalidIdentifierError, object_id
+
 from ..exceptions import ControllerRefusedError
 from .base_manager import SiteScopedManager
 
@@ -101,13 +103,13 @@ class DeviceManager(SiteScopedManager):
                 return False
             device_id = device.raw["_id"]
             response = await self._request(
-                "put", f"/rest/device/{device_id}", {"name": name}, site=site, return_raw=True
+                "put", f"/rest/device/{object_id(device_id, 'device')}", {"name": name}, site=site, return_raw=True
             )
             self._require_ok(response, f"rename device {device_mac}", site)
             logger.info(f"Device {device_mac} renamed to '{name}' on {self._target_site(site)}")
             self._connection._invalidate_cache(CACHE_PREFIX_DEVICES)
             return True
-        except ControllerRefusedError:
+        except (ControllerRefusedError, InvalidIdentifierError):
             raise
         except Exception as e:
             logger.error(f"Error renaming device {device_mac} to '{name}': {e}")
@@ -282,7 +284,7 @@ class DeviceManager(SiteScopedManager):
 
         device_id = raw.get("_id")
         response = await self._request(
-            "put", f"/rest/device/{device_id}", {"radio_table": radio_table}, site=site, return_raw=True
+            "put", f"/rest/device/{object_id(device_id, 'device')}", {"radio_table": radio_table}, site=site, return_raw=True
         )
         self._require_ok(response, f"change the {band} radio of '{raw.get('name') or device_mac}'", site)
         self._connection._invalidate_cache(CACHE_PREFIX_DEVICES)
@@ -358,7 +360,7 @@ class DeviceManager(SiteScopedManager):
         target.update(settings)
 
         response = await self._request(
-            "put", f"/rest/device/{raw.get('_id')}", {"port_overrides": overrides}, site=site, return_raw=True
+            "put", f"/rest/device/{object_id(raw.get('_id'), 'device')}", {"port_overrides": overrides}, site=site, return_raw=True
         )
         self._require_ok(response, f"configure port {port_idx} of '{raw.get('name') or device_mac}'", site)
         self._connection._invalidate_cache(CACHE_PREFIX_DEVICES)

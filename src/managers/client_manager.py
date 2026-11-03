@@ -12,6 +12,8 @@ from typing import Any, Dict, List, Optional
 
 from aiounifi.models.client import Client
 
+from src.utils.request_paths import InvalidIdentifierError, object_id
+
 from ..exceptions import ControllerRefusedError
 from .base_manager import SiteScopedManager
 
@@ -173,13 +175,13 @@ class ClientManager(SiteScopedManager):
             client_id = client.raw["_id"]
 
             response = await self._request(
-                "put", f"/rest/user/{client_id}", {"name": name, "noted": True}, site=site, return_raw=True
+                "put", f"/rest/user/{object_id(client_id, 'client')}", {"name": name, "noted": True}, site=site, return_raw=True
             )
             self._require_ok(response, f"rename client {client_mac}", site)
             logger.info(f"Client {client_mac} renamed to '{name}' on {self._target_site(site)}")
             self._connection._invalidate_cache(CACHE_PREFIX_CLIENTS)
             return True
-        except ControllerRefusedError:
+        except (ControllerRefusedError, InvalidIdentifierError):
             raise
         except Exception as e:
             logger.error(f"Error renaming client {client_mac} to '{name}': {e}")
@@ -209,6 +211,7 @@ class ClientManager(SiteScopedManager):
             if not client_id:
                 logger.error(f"Cannot set IP settings for {client_mac}: missing _id")
                 return False
+            client_id = object_id(client_id, "client")
 
             # A client the controller does not "note" cannot hold IP configuration.
             if not client_raw.get("noted"):
@@ -216,7 +219,7 @@ class ClientManager(SiteScopedManager):
                 if not client_raw.get("name") and client_raw.get("hostname"):
                     note_payload["name"] = client_raw["hostname"]
                 try:
-                    await self._request("put", f"/rest/user/{client_id}", note_payload, site=site)
+                    await self._request("put", f"/rest/user/{object_id(client_id, 'client')}", note_payload, site=site)
                 except Exception as note_err:
                     logger.warning(f"Could not mark client {client_mac} as known: {note_err}")
 
@@ -246,13 +249,13 @@ class ClientManager(SiteScopedManager):
                 return False
 
             response = await self._request(
-                "put", f"/rest/user/{client_id}", payload, site=site, return_raw=True
+                "put", f"/rest/user/{object_id(client_id, 'client')}", payload, site=site, return_raw=True
             )
             self._require_ok(response, f"set IP settings for client {client_mac}", site)
             logger.info(f"IP settings updated for client {client_mac} on {self._target_site(site)}: {payload}")
             self._connection._invalidate_cache(CACHE_PREFIX_CLIENTS)
             return True
-        except ControllerRefusedError:
+        except (ControllerRefusedError, InvalidIdentifierError):
             raise
         except Exception as e:
             logger.error(f"Error setting IP settings for {client_mac}: {e}")

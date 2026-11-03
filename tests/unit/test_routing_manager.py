@@ -34,13 +34,13 @@ class TestRoutingManager:
         """Test get_routes returns a list of static routes."""
         mock_routes = [
             {
-                "_id": "r1",
+                "_id": "5f00000000000000000000a1",
                 "name": "Route to LAN2",
                 "static-route_network": "10.0.0.0/24",
                 "static-route_nexthop": "192.168.1.1",
             },
             {
-                "_id": "r2",
+                "_id": "5f00000000000000000000a2",
                 "name": "Route to VPN",
                 "static-route_network": "172.16.0.0/16",
                 "static-route_nexthop": "192.168.1.254",
@@ -104,12 +104,12 @@ class TestRoutingManager:
     async def test_get_route_details_found(self, routing_manager, mock_connection):
         """Test get_route_details returns route when found."""
         mock_routes = [
-            {"_id": "r1", "name": "Route 1"},
-            {"_id": "r2", "name": "Route 2"},
+            {"_id": "5f00000000000000000000a1", "name": "Route 1"},
+            {"_id": "5f00000000000000000000a2", "name": "Route 2"},
         ]
         mock_connection.request.return_value = mock_routes
 
-        route = await routing_manager.get_route_details("r2")
+        route = await routing_manager.get_route_details("5f00000000000000000000a2")
 
         assert route is not None
         assert route["name"] == "Route 2"
@@ -117,9 +117,9 @@ class TestRoutingManager:
     @pytest.mark.asyncio
     async def test_get_route_details_not_found(self, routing_manager, mock_connection):
         """Test get_route_details returns None when not found."""
-        mock_connection.request.return_value = [{"_id": "r1"}]
+        mock_connection.request.return_value = [{"_id": "5f00000000000000000000a1"}]
 
-        route = await routing_manager.get_route_details("nonexistent")
+        route = await routing_manager.get_route_details("5f00000000000000000000fe")
 
         assert route is None
 
@@ -192,12 +192,12 @@ class TestRoutingManager:
     async def test_update_route_success(self, routing_manager, mock_connection):
         """Test update_route with valid parameters."""
         mock_connection.request.side_effect = [
-            [{"_id": "r1", "name": "Old Name"}],  # get_routes
+            [{"_id": "5f00000000000000000000a1", "name": "Old Name"}],  # get_routes
             {},  # update response
         ]
 
         result = await routing_manager.update_route(
-            route_id="r1",
+            route_id="5f00000000000000000000a1",
             name="New Name",
             enabled=False,
         )
@@ -212,12 +212,12 @@ class TestRoutingManager:
     async def test_update_route_network_and_nexthop(self, routing_manager, mock_connection):
         """Test update_route with network and nexthop changes."""
         mock_connection.request.side_effect = [
-            [{"_id": "r1", "name": "Test"}],
+            [{"_id": "5f00000000000000000000a1", "name": "Test"}],
             {},
         ]
 
         await routing_manager.update_route(
-            route_id="r1",
+            route_id="5f00000000000000000000a1",
             static_route_network="192.168.0.0/24",
             static_route_nexthop="10.0.0.1",
             static_route_distance=5,
@@ -235,7 +235,7 @@ class TestRoutingManager:
         mock_connection.request.return_value = []
 
         result = await routing_manager.update_route(
-            route_id="nonexistent",
+            route_id="5f00000000000000000000fe",
             name="Test",
         )
 
@@ -245,11 +245,11 @@ class TestRoutingManager:
     async def test_update_route_no_updates(self, routing_manager, mock_connection):
         """Test update_route with no changes still succeeds (sends full object)."""
         mock_connection.request.side_effect = [
-            [{"_id": "r1", "name": "Test"}],  # get_routes response
+            [{"_id": "5f00000000000000000000a1", "name": "Test"}],  # get_routes response
             {},  # update response
         ]
 
-        result = await routing_manager.update_route(route_id="r1")
+        result = await routing_manager.update_route(route_id="5f00000000000000000000a1")
 
         # With full-object updates, calling with no changes is a valid noop
         assert result is True
@@ -258,11 +258,11 @@ class TestRoutingManager:
     async def test_update_route_invalidates_cache(self, routing_manager, mock_connection):
         """Test update_route invalidates the cache."""
         mock_connection.request.side_effect = [
-            [{"_id": "r1", "name": "Test"}],
+            [{"_id": "5f00000000000000000000a1", "name": "Test"}],
             {},
         ]
 
-        await routing_manager.update_route(route_id="r1", name="Updated")
+        await routing_manager.update_route(route_id="5f00000000000000000000a1", name="Updated")
 
         mock_connection._invalidate_cache.assert_called()
 
@@ -270,10 +270,10 @@ class TestRoutingManager:
     async def test_update_route_handles_error(self, routing_manager, mock_connection):
         """Test update_route returns False on error."""
         mock_connection.request.side_effect = [
-            [{"_id": "r1", "name": "Test"}],
+            [{"_id": "5f00000000000000000000a1", "name": "Test"}],
             Exception("API error"),
         ]
 
-        result = await routing_manager.update_route(route_id="r1", name="New")
+        result = await routing_manager.update_route(route_id="5f00000000000000000000a1", name="New")
 
         assert result is False

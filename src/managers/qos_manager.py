@@ -19,6 +19,8 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List, Optional
 
+from src.utils.request_paths import object_id
+
 from .base_manager import SiteScopedManager
 
 logger = logging.getLogger("unifi-network-mcp")
@@ -72,6 +74,7 @@ class QosManager(SiteScopedManager):
 
     async def get_qos_rule_details(self, rule_id: str, site: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Find one QoS rule by id within the target site's rule list."""
+        rule_id = object_id(rule_id, "QoS rule")
         try:
             all_rules = await self.get_qos_rules(site=site)
             rule = next((r for r in all_rules if r.get("_id") == rule_id), None)
@@ -95,6 +98,7 @@ class QosManager(SiteScopedManager):
         every field the caller did not mention. The merge base is read from the
         same site the write targets.
         """
+        rule_id = object_id(rule_id, "QoS rule")
         if not update_data:
             logger.warning(f"No update data provided for QoS rule {rule_id}.")
             return True
@@ -109,7 +113,7 @@ class QosManager(SiteScopedManager):
             merged_data = {**existing_rule, **update_data}
 
             response = await self._request_v2(
-                "put", f"/qos-rules/{rule_id}", merged_data, site=site, return_raw=True
+                "put", f"/qos-rules/{object_id(rule_id, 'QoS rule')}", merged_data, site=site, return_raw=True
             )
             if not self._succeeded(response):
                 message = (response or {}).get("meta", {}).get("msg", "unknown error")
@@ -162,10 +166,11 @@ class QosManager(SiteScopedManager):
 
     async def delete_qos_rule(self, rule_id: str, site: Optional[str] = None) -> bool:
         """Delete a QoS rule from the target site."""
+        rule_id = object_id(rule_id, "QoS rule")
         target = self._target_site(site)
         try:
             response = await self._request_v2(
-                "delete", f"/qos-rules/{rule_id}", site=site, return_raw=True
+                "delete", f"/qos-rules/{object_id(rule_id, 'QoS rule')}", site=site, return_raw=True
             )
             if not self._succeeded(response):
                 message = (response or {}).get("meta", {}).get("msg", "unknown error")

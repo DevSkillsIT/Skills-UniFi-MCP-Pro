@@ -15,6 +15,8 @@ from typing import Any, Dict, List, Optional
 from aiounifi.models.firewall_policy import FirewallPolicy
 from aiounifi.models.port_forward import PortForward
 
+from src.utils.request_paths import object_id
+
 from .base_manager import SiteScopedManager
 
 logger = logging.getLogger("unifi-network-mcp")
@@ -114,6 +116,7 @@ class FirewallManager(SiteScopedManager):
 
     async def toggle_firewall_policy(self, policy_id: str, site: Optional[str] = None) -> bool:
         """Flip a firewall policy's enabled state."""
+        policy_id = object_id(policy_id, "firewall policy")
         target = self._target_site(site)
         try:
             policies = await self.get_firewall_policies(include_predefined=True, site=site)
@@ -124,7 +127,7 @@ class FirewallManager(SiteScopedManager):
 
             new_state = not policy.enabled
             response = await self._request_v2(
-                "put", f"/firewall-policies/{policy_id}", {"enabled": new_state}, site=site, return_raw=True
+                "put", f"/firewall-policies/{object_id(policy_id, 'firewall policy')}", {"enabled": new_state}, site=site, return_raw=True
             )
             if not self._succeeded(response):
                 logger.error(f"Toggle refused for firewall policy {policy_id} on {target}: {self._refusal(response)}")
@@ -211,10 +214,11 @@ class FirewallManager(SiteScopedManager):
 
     async def delete_firewall_policy(self, policy_id: str, site: Optional[str] = None) -> bool:
         """Delete a firewall policy by ID from the target site."""
+        policy_id = object_id(policy_id, "firewall policy")
         target = self._target_site(site)
         try:
             response = await self._request_v2(
-                "delete", f"/firewall-policies/{policy_id}", site=site, return_raw=True
+                "delete", f"/firewall-policies/{object_id(policy_id, 'firewall policy')}", site=site, return_raw=True
             )
             if not self._succeeded(response):
                 logger.error(f"Delete refused for firewall policy {policy_id} on {target}: {self._refusal(response)}")
@@ -251,6 +255,7 @@ class FirewallManager(SiteScopedManager):
 
     async def get_port_forward_by_id(self, rule_id: str, site: Optional[str] = None) -> Optional[PortForward]:
         """Find one port forwarding rule by ID on the target site."""
+        rule_id = object_id(rule_id, "port forward")
         try:
             rules = await self.get_port_forwards(site=site)
             return next((rule for rule in rules if rule.id == rule_id), None)
@@ -267,6 +272,7 @@ class FirewallManager(SiteScopedManager):
         current rule is fetched and the changes are merged onto it; sending only
         the changed keys would blank every field left out.
         """
+        rule_id = object_id(rule_id, "port forward")
         if not updates:
             logger.warning(f"No updates provided for port forward {rule_id}.")
             return False
@@ -286,7 +292,7 @@ class FirewallManager(SiteScopedManager):
             payload.update(updates)
 
             response = await self._request(
-                "put", f"/rest/portforward/{rule_id}", payload, site=site, return_raw=True
+                "put", f"/rest/portforward/{object_id(rule_id, 'port forward')}", payload, site=site, return_raw=True
             )
             if not self._succeeded(response):
                 logger.error(f"Update refused for port forward {rule_id} on {target}: {self._refusal(response)}")
@@ -301,6 +307,7 @@ class FirewallManager(SiteScopedManager):
 
     async def toggle_port_forward(self, rule_id: str, site: Optional[str] = None) -> bool:
         """Flip a port forwarding rule's enabled state."""
+        rule_id = object_id(rule_id, "port forward")
         rule = await self.get_port_forward_by_id(rule_id, site=site)
         if not rule:
             logger.error(f"Port forward rule {rule_id} not found on {self._target_site(site)}.")
@@ -350,10 +357,11 @@ class FirewallManager(SiteScopedManager):
 
     async def delete_port_forward(self, rule_id: str, site: Optional[str] = None) -> bool:
         """Delete a port forwarding rule by ID from the target site."""
+        rule_id = object_id(rule_id, "port forward")
         target = self._target_site(site)
         try:
             response = await self._request(
-                "delete", f"/rest/portforward/{rule_id}", site=site, return_raw=True
+                "delete", f"/rest/portforward/{object_id(rule_id, 'port forward')}", site=site, return_raw=True
             )
             if not self._succeeded(response):
                 logger.error(f"Delete refused for port forward {rule_id} on {target}: {self._refusal(response)}")

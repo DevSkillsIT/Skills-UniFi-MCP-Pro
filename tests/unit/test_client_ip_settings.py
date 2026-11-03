@@ -70,7 +70,7 @@ class TestClientIPSettings:
         client = MagicMock()
         client.mac = "aa:bb:cc:dd:ee:ff"
         client.raw = {
-            "_id": "client123",
+            "_id": "5f00000000000000000000c1",
             "mac": "aa:bb:cc:dd:ee:ff",
             "hostname": "test-device",
             "noted": True,
@@ -222,7 +222,7 @@ class TestClientIPSettings:
         unnoted_client = MagicMock()
         unnoted_client.mac = "aa:bb:cc:dd:ee:ff"
         unnoted_client.raw = {
-            "_id": "client123",
+            "_id": "5f00000000000000000000c1",
             "mac": "aa:bb:cc:dd:ee:ff",
             "hostname": "test-device",
             "noted": False,  # Client is not noted

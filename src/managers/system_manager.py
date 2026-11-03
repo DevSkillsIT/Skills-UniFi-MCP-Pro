@@ -26,6 +26,8 @@ from typing import Any, Dict, List, Optional
 import aiohttp
 from aiounifi.models.site import Site
 
+from src.utils.request_paths import InvalidIdentifierError, object_id, settings_section, site_slug
+
 from .base_manager import SiteScopedManager
 
 logger = logging.getLogger("unifi-network-mcp")
@@ -208,7 +210,7 @@ class SystemManager(SiteScopedManager):
 
             target = self._target_site(site)
             prefix = "/proxy/network" if self._connection._unifi_os_override else ""
-            restore_url = f"{self._connection.url_base}{prefix}/api/s/{target}/cmd/restore"
+            restore_url = f"{self._connection.url_base}{prefix}/api/s/{site_slug(target)}/cmd/restore"
             logger.info(f"Attempting to restore backup via POST to {restore_url}")
 
             async with self._connection._aiohttp_session.post(restore_url, data=form) as response:
@@ -220,6 +222,8 @@ class SystemManager(SiteScopedManager):
                 response_text = await response.text()
                 logger.error(f"Error restoring backup: HTTP {response.status}, Response: {response_text[:200]}")
                 return False
+        except InvalidIdentifierError:
+            raise
         except Exception as e:
             logger.error(f"Exception during backup restore: {e}")
             return False
@@ -243,13 +247,14 @@ class SystemManager(SiteScopedManager):
         site, then read and wrote the settings of whatever site the connection
         was pointing at.
         """
+        section = settings_section(section)
         target = self._target_site(site)
         cache_key = f"{CACHE_PREFIX_SETTINGS}_{section}_{target}"
         cached = self._connection.get_cached(cache_key)
         if cached is not None:
             return cached
         try:
-            settings_list = await self._list("get", f"/get/setting/{section}", site=site)
+            settings_list = await self._list("get", f"/get/setting/{settings_section(section)}", site=site)
             self._connection._update_cache(cache_key, settings_list)
             return settings_list
         except Exception as e:
@@ -258,6 +263,7 @@ class SystemManager(SiteScopedManager):
 
     async def update_settings(self, section: str, settings_data: Dict[str, Any], site: Optional[str] = None) -> bool:
         """Write one settings section for the site."""
+        section = settings_section(section)
         target = self._target_site(site)
         try:
             current = await self.get_settings(section, site=site)
@@ -272,7 +278,7 @@ class SystemManager(SiteScopedManager):
                 )
             payload.setdefault("key", section)
 
-            response = await self._request("put", f"/set/setting/{section}", payload, site=site, return_raw=True)
+            response = await self._request("put", f"/set/setting/{settings_section(section)}", payload, site=site, return_raw=True)
             self._connection._invalidate_cache(f"{CACHE_PREFIX_SETTINGS}_{section}_{target}")
 
             success = self._succeeded(response)
@@ -635,7 +641,7 @@ class SystemManager(SiteScopedManager):
                 return False
 
             response = await self._connection.request_unsited(
-                f"/api/stat/admin/{internal_id}", method="delete"
+                f"/api/stat/admin/{object_id(internal_id, 'admin user')}", method="delete"
             )
             self._connection._invalidate_cache(f"{CACHE_PREFIX_ADMINS}_controller")
 
@@ -645,6 +651,8 @@ class SystemManager(SiteScopedManager):
             else:
                 logger.error(f"Admin deletion refused: {(response or {}).get('meta', {}).get('msg')}")
             return success
+        except InvalidIdentifierError:
+            raise
         except Exception as e:
             logger.error(f"Error deleting admin user {user_id}: {e}", exc_info=True)
             return False

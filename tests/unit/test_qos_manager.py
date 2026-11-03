@@ -50,7 +50,7 @@ class TestQosManager:
     @pytest.mark.asyncio
     async def test_get_qos_rules_returns_list(self, qos_manager, mock_connection):
         """A list response is cached and returned as-is."""
-        rules = [{"_id": "r1", "name": "VoIP", "enabled": True}]
+        rules = [{"_id": "5f00000000000000000000a1", "name": "VoIP", "enabled": True}]
         mock_connection.request.return_value = rules
 
         result = await qos_manager.get_qos_rules()
@@ -86,11 +86,11 @@ class TestQosManager:
     @pytest.mark.asyncio
     async def test_get_qos_rules_unwraps_envelope(self, qos_manager, mock_connection):
         """A full envelope yields its data, never the envelope as a rule."""
-        mock_connection.request.return_value = {"meta": {"rc": "ok"}, "data": [{"_id": "r1"}]}
+        mock_connection.request.return_value = {"meta": {"rc": "ok"}, "data": [{"_id": "5f00000000000000000000a1"}]}
 
         result = await qos_manager.get_qos_rules()
 
-        assert result == [{"_id": "r1"}]
+        assert result == [{"_id": "5f00000000000000000000a1"}]
 
     @pytest.mark.asyncio
     async def test_get_qos_rules_handles_error(self, qos_manager, mock_connection):
@@ -125,18 +125,18 @@ class TestQosManager:
     @pytest.mark.asyncio
     async def test_get_qos_rule_details_found(self, qos_manager, mock_connection):
         """A rule is located by id within the site's rule list."""
-        mock_connection.request.return_value = [{"_id": "r1"}, {"_id": "r2", "name": "VoIP"}]
+        mock_connection.request.return_value = [{"_id": "5f00000000000000000000a1"}, {"_id": "5f00000000000000000000a2", "name": "VoIP"}]
 
-        rule = await qos_manager.get_qos_rule_details("r2")
+        rule = await qos_manager.get_qos_rule_details("5f00000000000000000000a2")
 
         assert rule["name"] == "VoIP"
 
     @pytest.mark.asyncio
     async def test_get_qos_rule_details_not_found(self, qos_manager, mock_connection):
         """An unknown id yields None."""
-        mock_connection.request.return_value = [{"_id": "r1"}]
+        mock_connection.request.return_value = [{"_id": "5f00000000000000000000a1"}]
 
-        assert await qos_manager.get_qos_rule_details("missing") is None
+        assert await qos_manager.get_qos_rule_details("5f00000000000000000000ff") is None
 
     # ------------------------------------------------------------------
     # Writes
@@ -146,15 +146,15 @@ class TestQosManager:
     async def test_update_qos_rule_merges_existing_fields(self, qos_manager, mock_connection):
         """V2 PUT replaces the object, so untouched fields must be resent."""
         mock_connection.request.side_effect = [
-            [{"_id": "r1", "name": "VoIP", "enabled": True, "dscp_value": 46}],
+            [{"_id": "5f00000000000000000000a1", "name": "VoIP", "enabled": True, "dscp_value": 46}],
             {"meta": {"rc": "ok"}, "data": []},
         ]
 
-        result = await qos_manager.update_qos_rule("r1", {"enabled": False})
+        result = await qos_manager.update_qos_rule("5f00000000000000000000a1", {"enabled": False})
 
         assert result is True
         api_request, _ = self._request_call(mock_connection, 1)
-        assert api_request.path == "/qos-rules/r1"
+        assert api_request.path == "/qos-rules/5f00000000000000000000a1"
         assert api_request.data["enabled"] is False
         assert api_request.data["dscp_value"] == 46
         assert api_request.data["name"] == "VoIP"
@@ -164,24 +164,24 @@ class TestQosManager:
         """An update against a missing rule fails without writing."""
         mock_connection.request.return_value = []
 
-        assert await qos_manager.update_qos_rule("missing", {"enabled": False}) is False
+        assert await qos_manager.update_qos_rule("5f00000000000000000000ff", {"enabled": False}) is False
         assert mock_connection.request.call_count == 1
 
     @pytest.mark.asyncio
     async def test_update_qos_rule_empty_payload_is_a_noop(self, qos_manager, mock_connection):
         """Nothing to change means nothing to send."""
-        assert await qos_manager.update_qos_rule("r1", {}) is True
+        assert await qos_manager.update_qos_rule("5f00000000000000000000a1", {}) is True
         mock_connection.request.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_update_qos_rule_invalidates_target_site_cache(self, qos_manager, mock_connection):
         """Only the written site's cache entry is dropped."""
         mock_connection.request.side_effect = [
-            [{"_id": "r1", "name": "VoIP"}],
+            [{"_id": "5f00000000000000000000a1", "name": "VoIP"}],
             {"meta": {"rc": "ok"}, "data": []},
         ]
 
-        await qos_manager.update_qos_rule("r1", {"enabled": False}, site="branch")
+        await qos_manager.update_qos_rule("5f00000000000000000000a1", {"enabled": False}, site="branch")
 
         mock_connection._invalidate_cache.assert_called_once_with("qos_rules_branch")
 
@@ -189,22 +189,22 @@ class TestQosManager:
     async def test_update_qos_rule_reports_transport_failure(self, qos_manager, mock_connection):
         """A raised error is the refusal signal on V2 and must not report success."""
         mock_connection.request.side_effect = [
-            [{"_id": "r1", "name": "VoIP"}],
+            [{"_id": "5f00000000000000000000a1", "name": "VoIP"}],
             Exception("api.err.InvalidPayload"),
         ]
 
-        assert await qos_manager.update_qos_rule("r1", {"enabled": False}) is False
+        assert await qos_manager.update_qos_rule("5f00000000000000000000a1", {"enabled": False}) is False
         mock_connection._invalidate_cache.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_update_qos_rule_reports_refusal_envelope(self, qos_manager, mock_connection):
         """A V1-shaped refusal envelope is still honoured if one ever arrives."""
         mock_connection.request.side_effect = [
-            [{"_id": "r1", "name": "VoIP"}],
+            [{"_id": "5f00000000000000000000a1", "name": "VoIP"}],
             {"meta": {"rc": "error", "msg": "api.err.NoPermission"}},
         ]
 
-        assert await qos_manager.update_qos_rule("r1", {"enabled": False}) is False
+        assert await qos_manager.update_qos_rule("5f00000000000000000000a1", {"enabled": False}) is False
 
     @pytest.mark.asyncio
     async def test_create_qos_rule_returns_stored_object(self, qos_manager, mock_connection):
@@ -257,11 +257,11 @@ class TestQosManager:
         """Delete hits the V2 rule path for the target site."""
         mock_connection.request.return_value = {"meta": {"rc": "ok"}, "data": []}
 
-        result = await qos_manager.delete_qos_rule("r1", site="branch")
+        result = await qos_manager.delete_qos_rule("5f00000000000000000000a1", site="branch")
 
         assert result is True
         api_request, kwargs = self._request_call(mock_connection)
-        assert api_request.path == "/qos-rules/r1"
+        assert api_request.path == "/qos-rules/5f00000000000000000000a1"
         assert api_request.method == "delete"
         assert kwargs["site"] == "branch"
         mock_connection._invalidate_cache.assert_called_once_with("qos_rules_branch")
@@ -271,7 +271,7 @@ class TestQosManager:
         """A raised error is reported as failure and leaves the cache alone."""
         mock_connection.request.side_effect = Exception("API error")
 
-        assert await qos_manager.delete_qos_rule("r1") is False
+        assert await qos_manager.delete_qos_rule("5f00000000000000000000a1") is False
         mock_connection._invalidate_cache.assert_not_called()
 
     # ------------------------------------------------------------------

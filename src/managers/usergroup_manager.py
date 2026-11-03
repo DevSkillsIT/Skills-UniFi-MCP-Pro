@@ -15,6 +15,8 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List, Optional
 
+from src.utils.request_paths import object_id
+
 from .base_manager import SiteScopedManager
 
 logger = logging.getLogger("unifi-network-mcp")
@@ -90,6 +92,7 @@ class UsergroupManager(SiteScopedManager):
         self, group_id: str, site: Optional[str] = None
     ) -> Optional[Dict[str, Any]]:
         """Find one user group by id within the target site's group list."""
+        group_id = object_id(group_id, "user group")
         try:
             all_groups = await self.get_usergroups(site=site)
             group = next((g for g in all_groups if g.get("_id") == group_id), None)
@@ -156,6 +159,7 @@ class UsergroupManager(SiteScopedManager):
             update_data: Fields to change, in either limit vocabulary.
             site: Site slug or whitelisted display name.
         """
+        group_id = object_id(group_id, "user group")
         target = self._target_site(site)
         try:
             payload = _normalise_payload(update_data or {})
@@ -173,7 +177,7 @@ class UsergroupManager(SiteScopedManager):
                 merged.pop(field, None)
 
             response = await self._request(
-                "put", f"/rest/usergroup/{group_id}", merged, site=site, return_raw=True
+                "put", f"/rest/usergroup/{object_id(group_id, 'user group')}", merged, site=site, return_raw=True
             )
             if not self._succeeded(response):
                 message = (response or {}).get("meta", {}).get("msg", "unknown error")
@@ -189,10 +193,11 @@ class UsergroupManager(SiteScopedManager):
 
     async def delete_usergroup(self, group_id: str, site: Optional[str] = None) -> bool:
         """Delete a user group from the target site."""
+        group_id = object_id(group_id, "user group")
         target = self._target_site(site)
         try:
             response = await self._request(
-                "delete", f"/rest/usergroup/{group_id}", site=site, return_raw=True
+                "delete", f"/rest/usergroup/{object_id(group_id, 'user group')}", site=site, return_raw=True
             )
             if not self._succeeded(response):
                 message = (response or {}).get("meta", {}).get("msg", "unknown error")
