@@ -660,6 +660,9 @@ class ConnectionManager:
         """Perform the request. Caller holds `_request_lock` and owns site state."""
         # Apply override if we have better detection (FR-003: use cached detection)
         original_is_unifi_os = None
+        # O relogin troca (ou zera, se falhar) self.controller: a restauração no finally
+        # vale para o controlador que foi alterado aqui.
+        controlador_alterado = self.controller
         if self._unifi_os_override is not None:
             original_is_unifi_os = self.controller.connectivity.is_unifi_os
             if original_is_unifi_os != self._unifi_os_override:
@@ -701,9 +704,15 @@ class ConnectionManager:
 
         except LoginRequired:
             logger.warning("Login required detected during request, attempting re-login...")
+            # Sem isto, initialize() volta na hora (já "inicializado", sessão aberta): o
+            # relogin não acontece e a nova tentativa repete o cookie vencido (401).
+            self._initialized = False
             if await self.initialize():
                 if not self.controller:
                     raise ConnectionError("Re-login failed, controller not available.")
+                # O relogin troca o controlador e fecha a sessão antiga: a nova tentativa
+                # tem de sair do controlador novo, não do método ligado ao antigo.
+                request_method = self.controller.request
                 logger.info("Re-login successful, retrying original request...")
                 try:
                     start_ts = _time.perf_counter()
@@ -786,8 +795,8 @@ class ConnectionManager:
             raise
         finally:
             # Always restore original value (FR-003: maintain session state)
-            if original_is_unifi_os is not None:
-                self.controller.connectivity.is_unifi_os = original_is_unifi_os
+            if original_is_unifi_os is not None and controlador_alterado is not None:
+                controlador_alterado.connectivity.is_unifi_os = original_is_unifi_os
 
     async def request_unsited(
         self,

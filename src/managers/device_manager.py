@@ -36,12 +36,14 @@ class DeviceManager(SiteScopedManager):
                 return cached
             try:
                 raw = await self._list("get", "/stat/device", site=site)
-                devices = [Device(r) for r in raw]
-                self._connection._update_cache(cache_key, devices)
-                return devices
             except Exception as e:
+                # Propaga: uma lista vazia aqui virava "success: true, devices: []" na
+                # ferramenta, indistinguível de um site sem equipamento.
                 logger.error(f"Error getting devices (site={target}): {e}")
-                return []
+                raise
+            devices = [Device(r) for r in raw]
+            self._connection._update_cache(cache_key, devices)
+            return devices
 
     async def get_device_details(self, device_mac: str, site: Optional[str] = None) -> Optional[Device]:
         """Find one device by MAC, _id or name on the target site.
