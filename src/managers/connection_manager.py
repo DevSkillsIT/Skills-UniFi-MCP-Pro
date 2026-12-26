@@ -1,20 +1,60 @@
 import asyncio
+import contextlib
+import contextvars
+import json
 import logging
+import re
+import ssl
 import time
 import time as _time
 from typing import Any, Dict, Optional
 
 import aiohttp
 from aiounifi.controller import Controller
-from aiounifi.errors import Forbidden, LoginRequired, RequestError, ResponseError
-from aiounifi.models.api import ApiRequest, ApiRequestV2
+from aiounifi.errors import (
+    AiounifiException,
+    Forbidden,
+    LoginRequired,
+    RequestError,
+    ResponseError,
+)
+from aiounifi.models.api import ERRORS, ApiRequest, ApiRequestV2
 from aiounifi.models.configuration import Configuration
 
 from src.bootstrap import ALLOWED_SITES  # Site whitelist (None = ALL)
 from src.exceptions import ControllerRefusedError
 from src.utils.request_paths import check_request_path, site_slug
+from src.utils.secrets import refuse_masked_values
 
 logger = logging.getLogger("unifi-network-mcp")
+
+# Seconds without a new login after the controller rejects one: doubles on each
+# rejection up to the ceiling. Repeating a wrong password locks the account,
+# and this one controller serves every site.
+LOGIN_BACKOFF_BASE = 60
+LOGIN_BACKOFF_MAX = 900
+
+# Write locks held by the running task. Non-empty means a read-modify-write is in
+# progress, and its reads must come from the controller.
+_WRITES_HELD: contextvars.ContextVar[frozenset] = contextvars.ContextVar("unifi_writes_held", default=frozenset())
+
+
+def writes_held() -> frozenset:
+    return _WRITES_HELD.get()
+
+
+@contextlib.contextmanager
+def write_scope(key: str = "read"):
+    """Skip the cache for every read made inside the block, by this task only."""
+    token = _WRITES_HELD.set(_WRITES_HELD.get() | {key})
+    try:
+        yield
+    finally:
+        _WRITES_HELD.reset(token)
+
+
+class LoginRejectedError(Exception):
+    """The controller answered the login and refused it."""
 
 
 def _controller_reason(error: Exception) -> Optional[str]:
@@ -236,6 +276,56 @@ async def detect_unifi_os_proactively(
         return None
 
 
+def _refuse_http_errors(connectivity: Any) -> None:
+    """Make an HTTP error an error.
+
+    aiounifi raises for 401, 403, 404, 429, 502 and 503 only. A 500 or a 504 comes
+    back as an empty answer, which reads as "nothing there" and, after a write, as
+    "accepted". It also looks for the reason only in the format of the API that was
+    asked, so one stated in the other format passes for data.
+    """
+    send = connectivity._request
+
+    async def checked(method: str, url: str, *args: Any, **kwargs: Any) -> Any:
+        response, body = await send(method, url, *args, **kwargs)
+        # The root page is only looked at to tell UniFi OS apart; its status means nothing else.
+        if response.status < 400 or url.rstrip("/") == str(connectivity.config.url).rstrip("/"):
+            return response, body
+        answer, reason = _stated_reason(body)
+        if response.status >= 500:  # the controller's trouble, not a refusal of this request
+            raise RequestError(f"Call {url} received {response.status}{f' ({reason})' if reason else ''}")
+        if reason:
+            raise ERRORS.get(reason, AiounifiException)(answer)
+        raise ResponseError(f"Call {url} received {response.status}")
+
+    connectivity._request = checked
+
+
+def _stated_reason(body: Any) -> tuple[Any, Optional[str]]:
+    """(decoded body, reason) of an error answer, whichever of the two APIs' formats it uses."""
+    try:
+        answer = json.loads(body)
+    except (TypeError, ValueError):
+        return None, None
+    meta = answer.get("meta") if isinstance(answer, dict) else None
+    if isinstance(meta, dict) and meta.get("rc") == "error":
+        return answer, str(meta.get("msg") or "no reason given")
+    if isinstance(answer, dict) and "errorCode" in answer:
+        return answer, str(answer.get("message") or answer["errorCode"])
+    return answer, None
+
+
+def _payload(api_request: Any, response: Any, return_raw: bool) -> Any:
+    """What the caller gets. aiounifi answers `{}` when the body was not JSON.
+
+    Only a V2 write may legitimately have no body; anywhere else it means
+    something other than the controller's API answered.
+    """
+    if response == {} and not (isinstance(api_request, ApiRequestV2) and api_request.method.lower() != "get"):
+        raise ResponseError(f"Call {api_request.path} was not answered by the controller's API")
+    return response if return_raw else (response or {}).get("data")
+
+
 class ConnectionManager:
     """Manages the connection and session with the Unifi Network Controller."""
 
@@ -257,6 +347,8 @@ class ConnectionManager:
         self.password = password
         self.port = port
         self.site = site
+        # `site` follows the request in flight; a call that names no site must not.
+        self.default_site = site
         self.verify_ssl = verify_ssl
         self.cache_timeout = cache_timeout
         self._max_retries = max_retries
@@ -265,6 +357,9 @@ class ConnectionManager:
         self._aiohttp_session: Optional[aiohttp.ClientSession] = None
         self._initialized = False
         self._connect_lock = asyncio.Lock()
+        self._login_rejections = 0
+        self._login_blocked_until = 0.0
+        self._login_rejection_reason = ""
         self._cache: Dict[str, Any] = {}
         self._last_cache_update: Dict[str, float] = {}
 
@@ -315,6 +410,43 @@ class ConnectionManager:
         proto = "https"
         return f"{proto}://{self.host}:{self.port}"
 
+    def _login_blocked_for(self) -> int:
+        """Seconds left before another login may be tried; 0 when allowed."""
+        return max(0, int(self._login_blocked_until - time.monotonic() + 0.999))
+
+    def _register_login_rejection(self, reason: str) -> None:
+        self._login_rejections += 1
+        wait = min(LOGIN_BACKOFF_BASE * 2 ** (self._login_rejections - 1), LOGIN_BACKOFF_MAX)
+        self._login_blocked_until = time.monotonic() + wait
+        self._login_rejection_reason = reason
+        logger.error(f"Controller rejected the login ({reason}). No new attempt for {wait}s, to avoid locking the account.")
+
+    def _not_connected_error(self) -> ConnectionError:
+        wait = self._login_blocked_for()
+        if wait:
+            return ConnectionError(
+                f"The controller rejected the login ({self._login_rejection_reason}). Next attempt in {wait}s. "
+                "Check UNIFI_USERNAME and UNIFI_PASSWORD."
+            )
+        return ConnectionError("Unifi Controller is not connected.")
+
+    async def _login(self) -> None:
+        """Log in, telling a refused login apart from an unreachable controller."""
+        try:
+            await self.controller.login()
+        except RequestError:
+            raise  # not reached, or still starting up
+        except ResponseError as e:
+            if "received 404" in str(e):
+                raise  # not the login page of this kind of controller
+            if "received 429" in str(e):
+                raise LoginRejectedError("too many login attempts") from e
+            raise LoginRejectedError(f"HTTP {str(e).rsplit(' ', 1)[-1]}") from e
+        except AiounifiException as e:  # answered and refused, whatever the reason
+            raise LoginRejectedError(type(e).__name__) from e
+        self._login_rejections = 0
+        self._login_blocked_until = 0.0
+
     async def initialize(self) -> bool:
         """Initialize the controller connection (correct for attached aiounifi version)."""
         if self._initialized and self.controller and self._aiohttp_session and not self._aiohttp_session.closed:
@@ -323,6 +455,10 @@ class ConnectionManager:
         async with self._connect_lock:
             if self._initialized and self.controller and self._aiohttp_session and not self._aiohttp_session.closed:
                 return True
+
+            if wait := self._login_blocked_for():
+                logger.warning(f"Login attempt skipped: the last one was rejected, {wait}s left.")
+                return False
 
             logger.info(f"Attempting to connect to Unifi controller at {self.host}...")
             for attempt in range(self._max_retries):
@@ -385,9 +521,12 @@ class ConnectionManager:
                         password=self.password,
                         port=self.port,
                         site=self.site,
+                        # aiounifi defaults to False: without this, verify_ssl=true checked nothing.
+                        ssl_context=ssl.create_default_context() if self.verify_ssl else False,
                     )
 
                     self.controller = Controller(config=config)
+                    _refuse_http_errors(self.controller.connectivity)
 
                     # Apply pre-login detection result BEFORE login to ensure correct auth endpoint
                     # aiounifi uses /api/auth/login for UniFi OS, /api/login for standalone
@@ -395,7 +534,7 @@ class ConnectionManager:
                         self.controller.connectivity.is_unifi_os = self._unifi_os_override
                         logger.debug(f"Pre-login is_unifi_os set to: {self._unifi_os_override}")
 
-                    await self.controller.login()
+                    await self._login()
 
                     # Phase 2: Post-login verification (authenticated)
                     # Verify API path prefix works correctly after successful login
@@ -427,6 +566,14 @@ class ConnectionManager:
 
                     return True
 
+                except LoginRejectedError as e:
+                    self._register_login_rejection(str(e))
+                    if session_created and self._aiohttp_session and not self._aiohttp_session.closed:
+                        await self._aiohttp_session.close()
+                    self._aiohttp_session = None
+                    self._initialized = False
+                    self.controller = None
+                    return False
                 except (
                     LoginRequired,
                     RequestError,
@@ -633,9 +780,10 @@ class ConnectionManager:
         # place a re-targeting path or site can be refused for all of them --
         # before connecting, so a refused path never touches the controller.
         check_request_path(api_request.path)
+        refuse_masked_values(api_request.data)
 
         if not await self.ensure_connected() or not self.controller:
-            raise ConnectionError("Unifi Controller is not connected.")
+            raise self._not_connected_error()
 
         # Resolved after connecting: the display-name map is loaded there.
         # aiounifi places the slug in the path (`/api/s/<slug>`, V2
@@ -652,12 +800,28 @@ class ConnectionManager:
                 swapped = True
             try:
                 return await self._request_locked(api_request, return_raw)
+            except Exception as e:
+                self._hide_address(e)
+                raise
             finally:
                 if swapped:
                     self._apply_site(previous_site)
 
+    def _hide_address(self, error: BaseException) -> None:
+        """Take the controller's address out of an error: aiounifi quotes the whole URL and tools return the text."""
+        def clean(text: str) -> str:
+            # asyncio adds the resolved address: [Connect call failed ('10.0.0.1', 8443)]
+            text = re.sub(r"\s*\[(?:Connect call failed|Multiple exceptions).*\]", "", text, flags=re.DOTALL)
+            for address in (self.url_base, f"{self.host}:{self.port}", str(self.host)):
+                text = text.replace(address, "" if address == self.url_base else "the controller")
+            return text
+
+        error.args = tuple(clean(a) if isinstance(a, str) else a for a in error.args)
+
     async def _request_locked(self, api_request: ApiRequest | ApiRequestV2, return_raw: bool = False) -> Any:
         """Perform the request. Caller holds `_request_lock` and owns site state."""
+        if not self.controller:  # another request failed to log in again while this one waited
+            raise self._not_connected_error()
         # Apply override if we have better detection (FR-003: use cached detection)
         original_is_unifi_os = None
         # O relogin troca (ou zera, se falhar) self.controller: a restauração no finally
@@ -670,6 +834,10 @@ class ConnectionManager:
                     f"Overriding is_unifi_os from {original_is_unifi_os} to {self._unifi_os_override} for this request"
                 )
                 self.controller.connectivity.is_unifi_os = self._unifi_os_override
+
+        # aiounifi's own retry is off: it logs in and repeats without a limit when an
+        # endpoint keeps answering 401. The single retry below covers an expired session.
+        self.controller.connectivity.can_retry_login = False
 
         # `controller.request` already returns the full envelope ({"meta", "data"}).
         # `return_raw` therefore only decides whether we unwrap it -- the old code
@@ -700,7 +868,7 @@ class ConnectionManager:
                     )
             except Exception:
                 pass
-            return response if return_raw else (response or {}).get("data")
+            return _payload(api_request, response, return_raw)
 
         except LoginRequired:
             logger.warning("Login required detected during request, attempting re-login...")
@@ -712,6 +880,7 @@ class ConnectionManager:
                     raise ConnectionError("Re-login failed, controller not available.")
                 # O relogin troca o controlador e fecha a sessão antiga: a nova tentativa
                 # tem de sair do controlador novo, não do método ligado ao antigo.
+                self.controller.connectivity.can_retry_login = False
                 request_method = self.controller.request
                 logger.info("Re-login successful, retrying original request...")
                 try:
@@ -736,13 +905,15 @@ class ConnectionManager:
                             )
                     except Exception:
                         pass
-                    return retry_response if return_raw else (retry_response or {}).get("data")
+                    return _payload(api_request, retry_response, return_raw)
                 except Exception as retry_e:
                     logger.error(
                         f"API request failed even after re-login: {api_request.method.upper()} {api_request.path} - {retry_e}"
                     )
                     raise retry_e from None
             else:
+                if self._login_blocked_for():
+                    raise self._not_connected_error()
                 raise ConnectionError("Re-login failed, cannot proceed with request.")
         except (RequestError, ResponseError, aiohttp.ClientError) as e:
             logger.error(f"API request error: {api_request.method.upper()} {api_request.path} - {e}")
@@ -817,13 +988,13 @@ class ConnectionManager:
         """
         check_request_path(path)
         if not await self.ensure_connected() or not self._aiohttp_session:
-            raise ConnectionError("Unifi Controller is not connected.")
+            raise self._not_connected_error()
 
         prefix = "/proxy/network" if self._unifi_os_override else ""
         url = f"{self.url_base}{prefix}{path}"
         async with self._aiohttp_session.request(method.upper(), url, json=data) as response:
             if response.status != 200:
-                raise ResponseError(f"Call {url} received {response.status}")
+                raise ResponseError(f"Call {path} received {response.status}")
             payload = await response.json()
         return payload.get("data") if isinstance(payload, dict) else payload
 
@@ -842,17 +1013,25 @@ class ConnectionManager:
         """
         check_request_path(path)
         if not await self.ensure_connected() or not self._aiohttp_session:
-            raise ConnectionError("Unifi Controller is not connected.")
+            raise self._not_connected_error()
 
-        target_slug = site_slug(self.resolve_slug(site) or self.site)
+        target_slug = site_slug(self.resolve_slug(site) or self.default_site)
         prefix = "/proxy/network" if self._unifi_os_override else ""
         url = f"{self.url_base}{prefix}/api/s/{target_slug}{path}"
         try:
-            async with self._aiohttp_session.request(method.upper(), url, json=data) as response:
-                if response.status != 200:
-                    logger.error(f"Binary request {method.upper()} {path} failed: HTTP {response.status}")
-                    return None
-                return await response.read()
+            async with self._request_lock:  # logging in again closes the session other requests use
+                for attempt in (1, 2):
+                    async with self._aiohttp_session.request(method.upper(), url, json=data) as response:
+                        if response.status == 200:
+                            return await response.read()
+                        if response.status != 401 or attempt == 2:
+                            logger.error(f"Binary request {method.upper()} {path} failed: HTTP {response.status}")
+                            return None
+                    # The session expired: this path bypasses aiounifi, so nothing else logs in again.
+                    self._initialized = False
+                    if not await self.initialize() or not self._aiohttp_session:
+                        raise self._not_connected_error()
+                return None
         except Exception as e:
             logger.error(f"Binary request {method.upper()} {path} failed: {e}")
             return None
@@ -881,7 +1060,9 @@ class ConnectionManager:
         return is_valid
 
     def get_cached(self, key: str, timeout: Optional[int] = None) -> Optional[Any]:
-        """Get data from cache if valid."""
+        """Get data from cache if valid. Always a miss inside a read-modify-write."""
+        if writes_held():
+            return None
         if self._is_cache_valid(key, timeout):
             logger.debug(f"Cache hit for key '{key}'")
             return self._cache[key]
@@ -927,6 +1108,7 @@ class ConnectionManager:
 
         # CRÍTICO: Resolver display name → site slug
         site_id = self.resolve_slug(site) or site
+        self.default_site = site_id
         if site_id != site:
             logger.info(f"Resolvido display name '{site}' → slug '{site_id}'")
 

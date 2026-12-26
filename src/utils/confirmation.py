@@ -13,11 +13,18 @@ Environment Variables:
 import os
 from typing import Any, Dict, List, Optional
 
+from src.utils.secrets import redact_secrets
+
 
 # Operations whose effect is immediate and visible to users of the network, and
 # which no later call can undo. Auto-confirm does not cover these: an agent that
 # merely wanted to see what a reboot would do must not cause one.
-ALWAYS_CONFIRM_ACTIONS = frozenset({"reboot", "restart", "upgrade", "adopt", "restore", "set_radio"})
+ALWAYS_CONFIRM_ACTIONS = frozenset(
+    {
+        "reboot", "restart", "upgrade", "adopt", "restore", "set_radio", "power_cycle_port", "force_provision",
+        "delete", "revoke", "block", "unauthorize",
+    }
+)
 
 
 def should_auto_confirm(action: Optional[str] = None) -> bool:
@@ -32,7 +39,8 @@ def should_auto_confirm(action: Optional[str] = None) -> bool:
             ALWAYS_CONFIRM_ACTIONS, the answer is False no matter what the
             environment says, and the caller must pass confirm=True explicitly.
             A radio change is on that list because it re-provisions the access
-            point and drops every wireless client on the band.
+            point and drops every wireless client on the band. Deleting and
+            revoking destroy the object; blocking cuts a user off.
 
     Returns:
         True when the preview may be skipped.
@@ -95,8 +103,8 @@ def preview_response(
         "resource_type": resource_type,
         "resource_id": resource_id,
         "preview": {
-            "current": current_state,
-            "proposed": proposed_changes,
+            "current": redact_secrets(current_state),
+            "proposed": redact_secrets(proposed_changes),
         },
         "message": "Review the changes above. Set confirm=true to execute.",
     }
@@ -214,7 +222,7 @@ def create_preview(
         "action": "create",
         "resource_type": resource_type,
         "preview": {
-            "will_create": resource_data,
+            "will_create": redact_secrets(resource_data),
         },
         "message": f"Will create new {resource_type}. Set confirm=true to execute.",
     }

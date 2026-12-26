@@ -21,7 +21,7 @@ from aiounifi.models.wlan import Wlan
 from src.utils.request_paths import object_id
 
 from ..exceptions import ControllerRefusedError
-from .base_manager import SiteScopedManager
+from .base_manager import SiteScopedManager, read_modify_write
 
 logger = logging.getLogger("unifi-network-mcp")
 
@@ -29,8 +29,28 @@ CACHE_PREFIX_NETWORKS = "networks"
 CACHE_PREFIX_WLANS = "wlans"
 
 
+MINIMUM_RATE_SWITCHES = {
+    "minrate_ng_data_rate_kbps": "minrate_ng_enabled",
+    "minrate_na_data_rate_kbps": "minrate_na_enabled",
+}
+
+
+def with_minimum_rate_mode(wlan: Dict[str, Any]) -> Dict[str, Any]:
+    """`wlan` with what a minimum data rate needs to take effect.
+
+    The controller stores the rate alone but keeps choosing its own until the
+    band's switch is on and the setting is manual. A value the caller sent wins.
+    """
+    rates = [rate for rate in MINIMUM_RATE_SWITCHES if rate in wlan]
+    if not rates:
+        return dict(wlan)
+    return {"minrate_setting_preference": "manual", **{MINIMUM_RATE_SWITCHES[r]: True for r in rates}, **wlan}
+
+
 class NetworkManager(SiteScopedManager):
     """Manages network (LAN/VLAN) and WLAN operations on the Unifi Controller."""
+
+    WRITE_GROUP = "networkconf"
 
     # ------------------------------------------------------------------
     # Networks
@@ -49,8 +69,8 @@ class NetworkManager(SiteScopedManager):
                 self._connection._update_cache(cache_key, networks)
                 return networks
             except Exception as e:
-                logger.error(f"Error getting networks (site={target}): {e}", exc_info=True)
-                return []
+                logger.error(f"Error getting networks (site={target}): {e}")
+                raise
 
     async def get_network_details(self, network_id: str, site: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Find one network by id on the target site."""
@@ -86,6 +106,7 @@ class NetworkManager(SiteScopedManager):
             logger.error(f"Error creating network on site {target}: {e}")
             return None
 
+    @read_modify_write
     async def update_network(self, network_id: str, update_data: Dict[str, Any], site: Optional[str] = None) -> bool:
         """Update a network by merging the changes onto its current definition.
 
@@ -157,7 +178,7 @@ class NetworkManager(SiteScopedManager):
                 return wlans
             except Exception as e:
                 logger.error(f"Error getting WLANs (site={target}): {e}")
-                return []
+                raise
 
     async def get_wlan_details(self, wlan_id: str, site: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Find one WLAN by id on the target site, as a plain dict."""
@@ -169,6 +190,10 @@ class NetworkManager(SiteScopedManager):
             return None
         return wlan.raw if hasattr(wlan, "raw") else None
 
+    async def get_port_profiles(self, site: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Switch port profiles defined on the site."""
+        return await self._list("get", "/rest/portconf", site=site)
+
     async def get_ap_groups(self, site: Optional[str] = None) -> List[Dict[str, Any]]:
         """AP groups defined on the site.
 
@@ -178,13 +203,13 @@ class NetworkManager(SiteScopedManager):
         try:
             response = await self._request_v2("get", "/apgroups", site=site)
             if isinstance(response, list):
-                return [g for g in response if isinstance(g, dict)]
+                return [g for g in response if isinstance(g, dict) and g.get("_id")]
             if isinstance(response, dict):
                 return [response]
             return []
         except Exception as e:
             logger.error(f"Error getting AP groups (site={self._target_site(site)}): {e}")
-            return []
+            raise
 
     async def create_wlan(self, wlan_data: Dict[str, Any], site: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Create a wireless network on the target site."""
@@ -197,7 +222,7 @@ class NetworkManager(SiteScopedManager):
             logger.error(f"Security '{wlan_data.get('security')}' requires 'x_passphrase'")
             return None
 
-        payload = dict(wlan_data)
+        payload = with_minimum_rate_mode(wlan_data)
         # The controller refuses a WLAN with no AP group (api.err.ApGroupMissing).
         # Defaulting to the site's own groups keeps the caller from having to know
         # an id that the tool can look up itself.
@@ -225,6 +250,7 @@ class NetworkManager(SiteScopedManager):
             logger.error(f"Error creating WLAN on site {target}: {e}")
             return None
 
+    @read_modify_write
     async def update_wlan(self, wlan_id: str, update_data: Dict[str, Any], site: Optional[str] = None) -> bool:
         """Update a WLAN by merging the changes onto its current definition."""
         wlan_id = object_id(wlan_id, "WLAN")
@@ -239,7 +265,7 @@ class NetworkManager(SiteScopedManager):
                 logger.error(f"WLAN {wlan_id} not found for update on site {target}.")
                 return False
 
-            merged = {**existing, **update_data}
+            merged = {**existing, **with_minimum_rate_mode(update_data)}
             response = await self._request("put", f"/rest/wlanconf/{object_id(wlan_id, 'WLAN')}", merged, site=site, return_raw=True)
             self._connection._invalidate_cache(f"{CACHE_PREFIX_WLANS}_{target}")
 
@@ -268,6 +294,7 @@ class NetworkManager(SiteScopedManager):
             logger.error(f"Error deleting WLAN {wlan_id}: {e}")
             return False
 
+    @read_modify_write
     async def toggle_wlan(self, wlan_id: str, site: Optional[str] = None) -> bool:
         """Flip a WLAN between enabled and disabled on the target site."""
         try:

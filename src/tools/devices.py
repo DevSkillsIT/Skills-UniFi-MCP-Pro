@@ -15,14 +15,18 @@ from src.exceptions import (
     SiteNotFoundError,
 )
 from src.managers.radio_projection import radio_view, ssid_view
+from src.managers.topology import fed_ports, unplaced_children, uplink_view
 from src.runtime import config, device_manager, server, system_manager
 from src.utils.confirmation import action_preview, should_auto_confirm
 from src.utils.permissions import parse_permission
+from src.utils.secrets import redact_secrets
 from src.utils.site_context import inject_site_metadata, resolve_site_context
 
 logger = logging.getLogger(__name__)
 
-DEVICE_ACTIONS = frozenset({"reboot", "adopt", "rename", "locate", "upgrade", "set_radio", "set_port"})
+DEVICE_ACTIONS = frozenset(
+    {"reboot", "adopt", "rename", "locate", "upgrade", "set_radio", "set_port", "power_cycle_port", "force_provision"}
+)
 
 # Folding several operations behind one tool must not quietly widen what the
 # permission file allows. The decorator gates registration on devices/update;
@@ -54,7 +58,13 @@ DEVICE_ACTION_CONSEQUENCES = {
         "Anything connected to that port may lose link while it re-provisions.",
         "Turning PoE off powers down whatever the port feeds.",
     ],
+    "power_cycle_port": ["Whatever the port powers loses energy and starts again."],
+    "force_provision": [
+        "The device receives its whole configuration again.",
+        "Clients connected through it may drop for a moment.",
+    ],
 }
+
 
 def get_wifi_bands(device_raw: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Describe the radios an access point is running, configuration and live.
@@ -85,7 +95,7 @@ def get_broadcast_ssids(device_raw: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 @server.tool(
     name="unifi_list_devices",
-    description="Equipamentos de rede UniFi Network adotados pelo controlador — lista completa de access points, switches, gateways e PDUs gerenciados. Use quando precisar visualizar dispositivos de infraestrutura, auditar hardware ou monitorar equipamentos da rede UniFi. Retorna lista otimizada com campos essenciais (nome, tipo, status, IP, modelo) para consultas eficientes no controlador UniFi.",
+    description="Equipamentos de rede UniFi Network adotados pelo controlador — lista completa de access points, switches, gateways e PDUs gerenciados. Use quando precisar visualizar dispositivos de infraestrutura, auditar hardware ou monitorar equipamentos da rede UniFi. Retorna nome, tipo, status, IP, modelo e em qual switch e porta cada um está ligado (connected_to), o que dá o mapa da rede do site em uma chamada.",
 )
 async def list_devices(
     device_type: str = "all", summary: bool = True, limit: int = 20, site: Optional[str] = None
@@ -114,6 +124,8 @@ async def list_devices(
         # Convert Device objects to plain dictionaries
         devices_raw = [d.raw if hasattr(d, "raw") else d for d in devices]
 
+        all_devices = devices_raw
+
         # Filter by device type
         if device_type != "all":
             prefix_map = {
@@ -127,6 +139,7 @@ async def list_devices(
                 devices_raw = [d for d in devices_raw if d.get("type", "").startswith(prefixes)]
 
         # Apply limit
+        total = len(devices_raw)
         devices_raw = devices_raw[:limit]
 
         # Optimized device data
@@ -140,6 +153,7 @@ async def list_devices(
                     "state": device.get("state", "unknown"),
                     "ip": device.get("ip", "N/A"),
                     "mac": device.get("mac", ""),
+                    "connected_to": uplink_view(device, all_devices),
                 }
                 devices_optimized.append(device_summary)
         else:
@@ -149,6 +163,7 @@ async def list_devices(
             "success": True,
             "devices": devices_optimized,
             "count": len(devices_optimized),
+            "total": total,
             "filters": {
                 "device_type": device_type,
                 "summary_mode": summary,
@@ -176,7 +191,7 @@ async def list_devices(
 
 @server.tool(
     name="unifi_get_device_details",
-    description="Informações detalhadas de equipamento UniFi Network específico — busca por endereço MAC com dados completos de dispositivo, hardware, firmware e status operacional. Use quando precisar diagnóstico aprofundado de access point, switch, gateway ou aparelho gerenciado. Retorna modelo, IP, uptime, versão e métricas específicas do equipamento no controlador UniFi.",
+    description="Informações detalhadas de equipamento UniFi Network específico — busca por endereço MAC com dados completos de dispositivo, hardware, firmware e status operacional. Use quando precisar diagnóstico aprofundado de access point, switch, gateway ou aparelho gerenciado. Retorna modelo, IP, uptime, versão, em qual switch e porta está ligado e, em switches, o que cada porta alimenta.",
 )
 async def get_device_details(mac_address: str, site: Optional[str] = None) -> Dict[str, Any]:
     """
@@ -246,6 +261,9 @@ async def get_device_details(mac_address: str, site: Optional[str] = None) -> Di
             "_id": device_raw.get("_id", ""),
         }
 
+        site_devices = [d.raw if hasattr(d, "raw") else d for d in await device_manager.get_devices(site=site_slug)]
+        device_info["connected_to"] = uplink_view(device_raw, site_devices)
+
         # Add type-specific details
         if device_raw.get("type", "").startswith("uap"):  # Access Points
             device_info["wifi_clients"] = device_raw.get("num_sta", 0)
@@ -256,6 +274,10 @@ async def get_device_details(mac_address: str, site: Optional[str] = None) -> Di
             overrides = {
                 o.get("port_idx"): o for o in (device_raw.get("port_overrides") or []) if isinstance(o, dict)
             }
+            feeds = fed_ports(device_raw, site_devices)
+            device_info["poe_used_w"] = device_raw.get("total_used_power")
+            device_info["poe_budget_w"] = device_raw.get("total_max_power")
+            device_info["children_on_unknown_port"] = unplaced_children(device_raw, site_devices)
             device_info["ports_total"] = len(ports)
             device_info["ports_up"] = len([p for p in ports if p.get("up", False)])
             # The per-port view carries the field names `unifi_manage_device`
@@ -268,6 +290,7 @@ async def get_device_details(mac_address: str, site: Optional[str] = None) -> Di
                     "enable": p.get("enable"),
                     "speed_mbps": p.get("speed"),
                     "is_uplink": p.get("is_uplink"),
+                    "feeds": feeds.get(p.get("port_idx"), []),
                     "poe_enabled": p.get("poe_enable"),
                     "poe_mode": p.get("poe_mode"),
                     "poe_power_w": p.get("poe_power"),
@@ -312,7 +335,7 @@ async def get_device_details(mac_address: str, site: Optional[str] = None) -> Di
 
 @server.tool(
     name="unifi_manage_device",
-    description="Ações de gerenciamento sobre um equipamento UniFi Network — reiniciar, adotar, renomear, piscar o LED de localização, atualizar firmware, configurar o rádio de um access point (canal, largura e potência manuais) e configurar uma porta de switch (nome, PoE, VLAN nativa, perfil de porta, habilitação). Use quando precisar agir sobre um dispositivo específico em vez de apenas consultá-lo. Cada ação exige o endereço MAC do equipamento e a ação desejada; reiniciar, adotar e atualizar firmware exigem confirm=true explícito por serem imediatas e irreversíveis no controlador UniFi.",
+    description="Ações de gerenciamento sobre um equipamento UniFi Network — reiniciar, adotar, renomear, piscar o LED de localização, atualizar firmware, reenviar a configuração (force_provision), configurar o rádio de um access point (canal, largura e potência manuais), configurar uma porta de switch (nome, PoE, VLAN nativa, perfil de porta, habilitação) e religar o PoE de uma porta (power_cycle_port), que reinicia a câmera, o telefone ou o AP ligado nela. Use quando precisar agir sobre um dispositivo específico em vez de apenas consultá-lo. Exige o MAC ou o nome do equipamento e a ação. Ações que derrubam algo pedem confirm=true depois da prévia. A porta de uplink do switch nunca é alterada, só renomeada.",
     permission_category="devices",
     permission_action="update",
 )
@@ -328,6 +351,7 @@ async def manage_device(
     tx_power_mode: Optional[str] = None,
     tx_power_dbm: Optional[int] = None,
     enable: bool = True,
+    allow_connected_device: bool = False,
     confirm: bool = False,
     site: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -336,11 +360,12 @@ async def manage_device(
     Args:
         mac_address: MAC, controller `_id` or name of the device.
         action: One of `reboot`, `adopt`, `rename`, `locate`, `upgrade`,
-            `set_radio`.
+            `set_radio`, `set_port`, `power_cycle_port`, `force_provision`.
         name: New device name. Required for `rename`.
         band: Radio to configure: "2.4GHz", "5GHz" or "6GHz". Required for
             `set_radio`.
-        port_idx: Physical switch port number. Required for `set_port`.
+        port_idx: Physical switch port number. Required for `set_port` and
+            `power_cycle_port`.
         port_settings: Fields to set on that port, for example `name`,
             `poe_mode` ("auto", "off", "pasv24", "passthrough"), `enable`,
             `native_networkconf_id` (untagged VLAN), `portconf_id` (port
@@ -354,9 +379,12 @@ async def manage_device(
         tx_power_dbm: Transmit power, only with `tx_power_mode="custom"`, and
             bounded by what the radio reports it supports.
         enable: For `locate`, whether to start (True) or stop (False) flashing.
-        confirm: Required for `reboot`, `adopt` and `upgrade`. Those take effect
-            at once and no later call undoes them, so they are never
-            auto-confirmed.
+        allow_connected_device: For `set_port` on a port that feeds another
+            UniFi device. Set it only after the user was told which device may
+            go offline and agreed.
+        confirm: Required for `reboot`, `adopt`, `upgrade`, `set_radio`,
+            `power_cycle_port` and `force_provision`. Those take effect at once
+            and no later call undoes them, so they are never auto-confirmed.
         site: Site slug or display name.
 
     Returns:
@@ -382,6 +410,7 @@ async def manage_device(
 
         device_obj = await device_manager.get_device_details(mac_address, site=site_slug)
         device_label = mac_address
+        device_raw: Dict[str, Any] = {}
         if device_obj:
             device_raw = device_obj.raw if hasattr(device_obj, "raw") else device_obj
             device_label = f"'{device_raw.get('name') or device_raw.get('model')}' ({mac_address})"
@@ -395,14 +424,36 @@ async def manage_device(
                 site_slug,
             )
 
+        # The lookup also accepts a name or an _id; the controller's commands take only the MAC.
+        mac_address = device_raw.get("mac") or mac_address
+        if action_normalised in ("set_port", "power_cycle_port") and port_idx is None:
+            return {"success": False, "error": f"{action_normalised} requires the 'port_idx' parameter."}
+
         if not confirm and not should_auto_confirm(action_normalised):
+            consequences = list(DEVICE_ACTION_CONSEQUENCES.get(action_normalised) or [])
+            if action_normalised in ("set_port", "power_cycle_port"):
+                dependents = await device_manager.port_dependents(device_raw, port_idx, site=site_slug)
+                if dependents["is_uplink"] is not False:
+                    known = "is" if dependents["is_uplink"] else "may be"
+                    consequences.append(f"Port {port_idx} {known} this switch's uplink: anything but a new name will be refused.")
+                if dependents["feeds"]:
+                    consequences.append(f"UniFi devices behind port {port_idx}: {', '.join(dependents['feeds'])}.")
+                if dependents["unplaced"]:
+                    consequences.append(
+                        f"Also on this switch, port unknown: {', '.join(dependents['unplaced'])}. This may be their port."
+                    )
+            preview = action_preview(
+                action=action_normalised,
+                target=f"device {device_label}",
+                site=site_name or site_slug,
+                consequences=consequences,
+            )
+            if action_normalised in ("set_port", "power_cycle_port"):
+                preview["preview"]["port_idx"] = port_idx
+                if port_settings:
+                    preview["preview"]["port_settings"] = redact_secrets(port_settings)
             return inject_site_metadata(
-                action_preview(
-                    action=action_normalised,
-                    target=f"device {device_label}",
-                    site=site_name or site_slug,
-                    consequences=DEVICE_ACTION_CONSEQUENCES.get(action_normalised),
-                ),
+                preview,
                 site_id,
                 site_name,
                 site_slug,
@@ -417,12 +468,14 @@ async def manage_device(
             succeeded = await device_manager.locate_device(mac_address, enable=enable, site=site_slug)
             result = {"success": succeeded, "action": "locate", "flashing": enable}
         elif action_normalised == "set_port":
-            if port_idx is None:
-                return {"success": False, "error": "set_port requires the 'port_idx' parameter."}
             if not port_settings:
                 return {"success": False, "error": "set_port requires the 'port_settings' parameter."}
             outcome = await device_manager.set_port_override(
-                mac_address, port_idx=port_idx, settings=port_settings, site=site_slug
+                mac_address,
+                port_idx=port_idx,
+                settings=port_settings,
+                site=site_slug,
+                allow_connected_device=allow_connected_device,
             )
             result = {"success": not outcome["ignored"], "action": "set_port", **outcome}
             if outcome["ignored"]:
@@ -430,6 +483,9 @@ async def manage_device(
                     "The controller is not holding every requested field. A field it does not "
                     "recognise is accepted without complaint and stored nowhere."
                 )
+        elif action_normalised == "power_cycle_port":
+            outcome = await device_manager.power_cycle_port(mac_address, port_idx=port_idx, site=site_slug)
+            result = {"success": outcome.pop("accepted"), "action": "power_cycle_port", **outcome}
         elif action_normalised == "set_radio":
             if not band:
                 return {"success": False, "error": "set_radio requires the 'band' parameter (2.4GHz, 5GHz or 6GHz)."}
@@ -448,6 +504,7 @@ async def manage_device(
                 "reboot": device_manager.reboot_device,
                 "adopt": device_manager.adopt_device,
                 "upgrade": device_manager.upgrade_device,
+                "force_provision": device_manager.force_provision,
             }[action_normalised]
             succeeded = await runner(mac_address, site=site_slug)
             result = {"success": succeeded, "action": action_normalised}

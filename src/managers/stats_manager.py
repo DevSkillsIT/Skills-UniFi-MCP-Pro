@@ -27,6 +27,7 @@ from aiounifi.models.dpi_restriction_app import DPIRestrictionApp
 from aiounifi.models.dpi_restriction_group import DPIRestrictionGroup
 from aiounifi.models.event import Event
 
+from src.utils.mac import as_mac
 from src.utils.request_paths import report_name
 
 from .base_manager import SiteScopedManager
@@ -122,7 +123,7 @@ class StatsManager(SiteScopedManager):
             return [r for r in rows if isinstance(r, dict)]
         except Exception as e:
             logger.error(f"Report {scale_and_target} failed (site={self._target_site(site)}): {e}")
-            return []
+            raise
 
     # ------------------------------------------------------------------
     # Site / network
@@ -155,8 +156,8 @@ class StatsManager(SiteScopedManager):
                 wlans = await self._list("get", "/rest/wlanconf", site=site)
                 clients = await self._list("get", "/stat/sta", site=site)
             except Exception as e:
-                logger.error(f"Error getting network stats (site={target}): {e}", exc_info=True)
-                return []
+                logger.error(f"Error getting network stats (site={target}): {e}")
+                raise
 
             # SSID -> network id, used when a client carries no network_id.
             ssid_to_network = {
@@ -247,6 +248,7 @@ class StatsManager(SiteScopedManager):
         self, client_mac: str, duration_hours: int = 24, site: Optional[str] = None
     ) -> List[Dict[str, Any]]:
         """Hourly traffic series for one client, via /stat/report/hourly.user."""
+        client_mac = as_mac(client_mac).lower()
         target = self._target_site(site)
         cache_key = f"{CACHE_PREFIX_STATS_CLIENT}_{client_mac}_{duration_hours}_{target}"
         async with self._lock_for(cache_key):
@@ -254,7 +256,7 @@ class StatsManager(SiteScopedManager):
             if cached is not None:
                 return cached
             rows = await self._report(
-                "hourly.user", USER_REPORT_ATTRS, duration_hours, site, {"mac": client_mac.lower()}
+                "hourly.user", USER_REPORT_ATTRS, duration_hours, site, {"mac": client_mac}
             )
             self._connection._update_cache(cache_key, rows, timeout=300)
             return rows
@@ -285,6 +287,79 @@ class StatsManager(SiteScopedManager):
                 }
             )
         return sorted(aggregated, key=lambda x: x["total_bytes"], reverse=True)[:limit]
+
+    async def get_client_sessions(
+        self, client_mac: Optional[str] = None, duration_hours: int = 24, limit: int = 50, site: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """Connections clients made to the network, newest first.
+
+        `/stat/session` takes its window in seconds, unlike the reports: sent in
+        milliseconds it lies far in the future and matches nothing.
+        """
+        if duration_hours < 1:
+            raise ValueError("duration_hours must be 1 or more.")
+        end = int(datetime.now().timestamp())
+        payload: Dict[str, Any] = {
+            "type": "all",
+            "start": end - duration_hours * 3600,
+            "end": end,
+            "_limit": limit,
+            "_sort": "-assoc_time",
+        }
+        if client_mac:
+            payload["mac"] = as_mac(client_mac).lower()
+        rows = await self._list("post", "/stat/session", payload, site=site)
+        names = {str(d.get("mac")).lower(): d.get("name") for d in await self._devices(site=site)}
+        sessions = []
+        for row in rows:
+            started, seconds = row.get("assoc_time"), _safe_int(row.get("duration"))
+            where = row.get("ap_mac") or row.get("sw_mac")
+            sessions.append(
+                {
+                    "client": row.get("name") or row.get("hostname") or row.get("mac"),
+                    "mac": row.get("mac"),
+                    "ip": row.get("ip"),
+                    "started": datetime.fromtimestamp(started).astimezone().isoformat(timespec="seconds")
+                    if started
+                    else None,
+                    "minutes": round(seconds / 60, 1),
+                    "wired": row.get("is_wired"),
+                    "connected_to": names.get(str(where).lower()) or where,
+                    "roams": len(row.get("roaming_sessions") or []),
+                    "satisfaction_percent": row.get("satisfaction_avg"),
+                    "rx_mb": round(_safe_int(row.get("rx_bytes")) / 1e6, 1),
+                    "tx_mb": round(_safe_int(row.get("tx_bytes")) / 1e6, 1),
+                }
+            )
+        return sessions
+
+    async def get_wifi_anomalies(self, duration_hours: int = 24, site: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Wi-Fi problems the controller detected, one row per client or access point and problem, worst first."""
+        if duration_hours < 1:
+            raise ValueError("duration_hours must be 1 or more.")
+        start, end = _window_ms(duration_hours)
+        rows = await self._list("post", "/stat/anomalies", {"start": start, "end": end}, site=site)
+        names = {str(d.get("mac")).lower(): d.get("name") for d in await self._devices(site=site)}
+        for client in await self._client_manager.get_all_clients(site=site):
+            raw = client.raw if hasattr(client, "raw") else client
+            names.setdefault(str(raw.get("mac")).lower(), raw.get("name") or raw.get("hostname"))
+        found = []
+        for row in rows:
+            # The controller answers with what it keeps, older than asked included.
+            times = [t for t in row.get("timestamps") or [] if isinstance(t, (int, float)) and start <= t <= end]
+            if not times:
+                continue
+            mac = str(row.get("mac") or "").lower()
+            found.append(
+                {
+                    "problem": row.get("anomaly"),
+                    "name": names.get(mac) or mac,
+                    "mac": mac,
+                    "times": len(times),
+                    "last": datetime.fromtimestamp(max(times) / 1000).astimezone().isoformat(timespec="seconds"),
+                }
+            )
+        return sorted(found, key=lambda r: r["times"], reverse=True)
 
     # ------------------------------------------------------------------
     # Devices
@@ -335,6 +410,8 @@ class StatsManager(SiteScopedManager):
             ]
         if device_type.startswith(SWITCH_TYPES):
             ports = device.get("port_table") or []
+            snapshot["poe_used_w"] = _safe_float(device.get("total_used_power"))
+            snapshot["poe_budget_w"] = _safe_float(device.get("total_max_power"))
             snapshot["ports_total"] = len(ports)
             snapshot["ports_up"] = sum(1 for p in ports if p.get("up"))
             snapshot["ports_poe_enabled"] = sum(1 for p in ports if p.get("poe_enable"))
@@ -377,7 +454,7 @@ class StatsManager(SiteScopedManager):
         matched_by = None
         device = None
         for d in devices:
-            if (d.get("mac") or "").lower() == needle:
+            if (d.get("mac") or "").lower() == as_mac(needle):
                 device, matched_by = d, "mac"
                 break
             if (d.get("_id") or "").lower() == needle:
@@ -396,11 +473,14 @@ class StatsManager(SiteScopedManager):
             "series_source": None,
         }
         if (device.get("type") or "").startswith(AP_TYPES) and device.get("mac"):
-            rows = await self._report(
-                "hourly.ap", AP_REPORT_ATTRS, duration_hours, site, {"mac": device["mac"]}
-            )
-            result["series"] = rows
             result["series_source"] = "/stat/report/hourly.ap"
+            try:
+                result["series"] = await self._report(
+                    "hourly.ap", AP_REPORT_ATTRS, duration_hours, site, {"mac": device["mac"]}
+                )
+            except Exception as e:
+                # The live snapshot still stands; the missing half is named, not shown as no traffic.
+                result["series"], result["series_error"] = None, str(e)
         else:
             result["series_source"] = (
                 "unavailable: the controller serves an hourly report only for access points"
@@ -422,7 +502,11 @@ class StatsManager(SiteScopedManager):
                 self._connection._update_cache(cache_key, [], timeout=120)
                 return []
 
-            rows = await self._report("hourly.ap", AP_REPORT_ATTRS, duration_hours, site)
+            try:
+                rows = await self._report("hourly.ap", AP_REPORT_ATTRS, duration_hours, site)
+            except Exception as e:
+                # The live snapshot still stands; the missing half is named, not shown as no traffic.
+                return [{**self._device_snapshot(ap), "series": None, "series_error": str(e)} for ap in aps]
             series_by_ap: Dict[str, List[Dict[str, Any]]] = {}
             for row in rows:
                 series_by_ap.setdefault((row.get("ap") or "").lower(), []).append(row)
@@ -506,8 +590,9 @@ class StatsManager(SiteScopedManager):
         try:
             neighbours = await self._list("post", "/stat/rogueap", {}, site=site)
         except Exception as e:
+            # Without the scan every channel would look free.
             logger.error(f"Neighbour scan failed (site={target}): {e}")
-            neighbours = []
+            raise
 
         country = await self._one("get", "/stat/current-channel", site=site) or {}
         devices = await self._devices(site=site)

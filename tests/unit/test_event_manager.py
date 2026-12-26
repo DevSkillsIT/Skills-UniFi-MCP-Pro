@@ -83,12 +83,11 @@ class TestEventManager:
 
     @pytest.mark.asyncio
     async def test_get_events_handles_error(self, event_manager, mock_connection):
-        """Test get_events returns empty list on error."""
+        """A failed read is an error, never "no events"."""
         mock_connection.request.side_effect = Exception("Network error")
 
-        events = await event_manager.get_events()
-
-        assert events == []
+        with pytest.raises(Exception, match="Network error"):
+            await event_manager.get_events()
 
     @pytest.mark.asyncio
     async def test_get_events_reports_missing_endpoint(self, event_manager, mock_connection):
@@ -129,9 +128,8 @@ class TestEventManager:
 
         mock_connection.request.side_effect = ResponseError("Call https://host received 429: b''")
 
-        events = await event_manager.get_events()
-
-        assert events == []
+        with pytest.raises(ResponseError, match="429"):
+            await event_manager.get_events()
 
     @pytest.mark.asyncio
     async def test_get_alarms_returns_list(self, event_manager, mock_connection):

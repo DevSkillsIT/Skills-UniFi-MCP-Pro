@@ -335,7 +335,7 @@ async def delete_user_group(group_id: str, confirm: bool = False, site: Optional
         if not current:
             return {"success": False, "error": "User group not found"}
 
-        if not confirm and not should_auto_confirm():
+        if not confirm and not should_auto_confirm("delete"):
             return create_preview(
                 resource_type="user_group",
                 resource_id=group_id,

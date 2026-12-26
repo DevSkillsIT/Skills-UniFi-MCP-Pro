@@ -344,7 +344,7 @@ async def block_client(mac_address: str, confirm: bool = False, site: Optional[s
         is_blocked = client.get("blocked", False)
 
         # Return preview when confirm=false
-        if not confirm and not should_auto_confirm():
+        if not confirm and not should_auto_confirm("block"):
             return toggle_preview(
                 resource_type="client",
                 resource_id=mac_address,
@@ -759,7 +759,7 @@ async def unauthorize_guest(mac_address: str, confirm: bool = False, site: Optio
         client_name = client.get("name") or client.get("hostname", "Unknown")
 
         # Return preview when confirm=false
-        if not confirm and not should_auto_confirm():
+        if not confirm and not should_auto_confirm("unauthorize"):
             return {
                 "success": False,
                 "requires_confirmation": True,
@@ -819,10 +819,14 @@ async def set_client_ip_settings(
     fixed_ip: Optional[str] = None,
     local_dns_record_enabled: Optional[bool] = None,
     local_dns_record: Optional[str] = None,
+    network_id: Optional[str] = None,
     confirm: bool = False,
     site: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Set fixed IP and/or local DNS record for a client with multi-site support."""
+    """Set fixed IP and/or local DNS record for a client with multi-site support.
+
+    `network_id` is needed only when the fixed IP falls in more than one network of the site.
+    """
     if not parse_permission(config.permissions, "clients", "update"):
         logger.warning(f"Permission denied for setting IP settings ({mac_address}).")
         return {
@@ -893,6 +897,7 @@ async def set_client_ip_settings(
             local_dns_record_enabled=local_dns_record_enabled,
             local_dns_record=local_dns_record,
             site=site_slug,
+            network_id=network_id,
         )
         if success:
             return inject_site_metadata(

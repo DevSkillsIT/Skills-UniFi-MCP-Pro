@@ -307,7 +307,7 @@ async def revoke_voucher(voucher_id: str, confirm: bool = False, site: Optional[
         # Resolve site context and get metadata
         site_id, site_name, site_slug = await resolve_site_context(site, system_manager)
 
-        if not confirm and not should_auto_confirm():
+        if not confirm and not should_auto_confirm("revoke"):
             voucher = await hotspot_manager.get_voucher_details(voucher_id, site=site_slug)
             if not voucher:
                 return inject_site_metadata(

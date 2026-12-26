@@ -23,19 +23,58 @@ restores under a lock. Managers never mutate connection state.
 from __future__ import annotations
 
 import asyncio
+import functools
+import inspect
 import logging
+import weakref
 from typing import Any, Dict, List, Optional
 
 from aiounifi.models.api import ApiRequest, ApiRequestV2
 
 from ..exceptions import ControllerRefusedError
-from .connection_manager import ConnectionManager
+from .connection_manager import ConnectionManager, write_scope, writes_held
 
 logger = logging.getLogger("unifi-network-mcp")
 
 
+
+# Write locks per connection, shared by its managers: networks and VPNs are the
+# same controller object (/rest/networkconf) edited through two of them.
+_WRITE_LOCKS: "weakref.WeakKeyDictionary[Any, Dict[str, asyncio.Lock]]" = weakref.WeakKeyDictionary()
+
+
+def read_modify_write(method):
+    """Run an update alone on its site, building it on what is stored now.
+
+    Most controller endpoints replace the whole object, so an update reads it,
+    merges the change and sends everything back. Built on a cached copy, or
+    interleaved with another update, it silently restores what someone else had
+    just changed -- a rotated Wi-Fi passphrase, for one.
+
+    Inside the call every read skips the cache. An update that calls another one
+    (a toggle, for instance) runs under the lock it already holds.
+    """
+    signature = inspect.signature(method)
+
+    @functools.wraps(method)
+    async def wrapper(self, *args, **kwargs):
+        site = signature.bind(self, *args, **kwargs).arguments.get("site")
+        key = f"{self.WRITE_GROUP or type(self).__name__}_{self._target_site(site)}"
+        if key in writes_held():
+            return await method(self, *args, **kwargs)
+        locks = _WRITE_LOCKS.setdefault(self._connection, {})
+        async with locks.setdefault(key, asyncio.Lock()):
+            with write_scope(key):
+                return await method(self, *args, **kwargs)
+
+    return wrapper
+
+
 class SiteScopedManager:
     """Base class giving every manager uniform, leak-free site handling."""
+
+    # Managers that write the same controller objects set the same name here.
+    WRITE_GROUP: Optional[str] = None
 
     def __init__(self, connection_manager: ConnectionManager):
         self._connection = connection_manager
@@ -45,7 +84,7 @@ class SiteScopedManager:
 
     def _target_site(self, site: Optional[str]) -> str:
         """Resolve `site` (slug or whitelisted display name) to the API slug."""
-        return self._connection.resolve_slug(site) or self._connection.site
+        return self._connection.resolve_slug(site) or self._connection.default_site
 
     def _lock_for(self, cache_key: str) -> asyncio.Lock:
         return self._cache_locks.setdefault(cache_key, asyncio.Lock())

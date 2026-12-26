@@ -23,6 +23,8 @@ from typing import Any, Dict, Optional, Set, Awaitable, Callable, List
 from dotenv import load_dotenv
 from omegaconf import OmegaConf
 
+from src.utils.secrets import redact_secrets
+
 # ---------------------------------------------------------------------------
 # Environment & logging
 # ---------------------------------------------------------------------------
@@ -45,6 +47,10 @@ def setup_logging(level: str | None = None) -> logging.Logger:
         handler.setFormatter(logging.Formatter(LOG_FORMAT))
         root_logger.addHandler(handler)
     root_logger.setLevel(chosen_level)
+
+    # At DEBUG aiounifi prints request and response bodies: the controller password
+    # on login and every passphrase read or written.
+    logging.getLogger("aiounifi").setLevel(max(chosen_level, logging.INFO))
 
     return logging.getLogger("unifi-network-mcp")
 
@@ -162,6 +168,22 @@ async def validate_site_configuration(list_sites_func: Callable[[], Awaitable[Li
 # ---------------------------------------------------------------------------
 
 
+def parse_bool(value: Any, name: str) -> bool:
+    """Read an on/off setting, refusing anything that is neither.
+
+    `UNIFI_VERIFY_SSL=on` used to be read as False, which turned certificate
+    checking off without a word.
+    """
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off", ""}:
+        return False
+    raise ValueError(f"{name} must be true or false.")
+
+
 @dataclass(slots=True)
 class UniFiSettings:
     host: str
@@ -181,7 +203,7 @@ class UniFiSettings:
             password=str(cfg.password),
             port=int(cfg.get("port", 443)),
             site=str(cfg.get("site", "default")),
-            verify_ssl=bool(cfg.get("verify_ssl", False)),
+            verify_ssl=parse_bool(cfg.get("verify_ssl", False), "verify_ssl"),
             controller_type=str(cfg.get("controller_type", "auto")),
         )
 
@@ -260,12 +282,12 @@ def load_config(path_override: str | Path | None = None) -> OmegaConf:
         env_key = f"UNIFI_{key.upper()}"
         if (val := os.getenv(env_key)) is not None:
             if key == "verify_ssl":
-                val = val.lower() in {"1", "true", "yes"}
+                val = parse_bool(val, env_key)
             elif key == "controller_type":
                 val = val.lower()
             unifi_env_overrides[key] = val
     if unifi_env_overrides:
-        logger.debug("Applying env overrides to Unifi config: %s", unifi_env_overrides)
+        logger.debug("Applying env overrides to Unifi config: %s", redact_secrets(unifi_env_overrides))
         cfg.unifi = OmegaConf.merge(cfg.unifi, unifi_env_overrides)
 
     return cfg

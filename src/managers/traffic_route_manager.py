@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Optional
 
 from src.utils.request_paths import object_id
 
-from .base_manager import SiteScopedManager
+from .base_manager import SiteScopedManager, read_modify_write
 
 logger = logging.getLogger("unifi-network-mcp")
 
@@ -160,6 +160,7 @@ class TrafficRouteManager(SiteScopedManager):
             logger.error(f"Error creating traffic route on {target}: {e}", exc_info=True)
             return None
 
+    @read_modify_write
     async def update_traffic_route(
         self,
         route_id: str,
@@ -214,6 +215,7 @@ class TrafficRouteManager(SiteScopedManager):
             logger.error(f"Error updating traffic route {route_id}: {e}", exc_info=True)
             return False
 
+    @read_modify_write
     async def toggle_traffic_route(self, route_id: str, site: Optional[str] = None) -> bool:
         """Flip a traffic route's enabled state."""
         current = await self.get_traffic_route_details(route_id, site=site)

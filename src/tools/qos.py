@@ -11,6 +11,7 @@ from src.exceptions import (
     SiteForbiddenError,
     SiteNotFoundError,
 )
+from src.managers.connection_manager import write_scope
 from src.runtime import config, qos_manager, server, system_manager
 from src.utils.confirmation import create_preview, should_auto_confirm, toggle_preview, update_preview
 from src.utils.permissions import parse_permission
@@ -212,8 +213,10 @@ async def toggle_qos_rule_enabled(
     try:
         site_id, site_name, site_slug = await resolve_site_context(site, system_manager)
 
-        # Current state decides the target state, so it is read from the same site the write targets
-        rule = await qos_manager.get_qos_rule_details(rule_id, site=site_slug)
+        # Current state decides the target state, so it is read from the same site the
+        # write targets, and from the controller rather than the cache
+        with write_scope():
+            rule = await qos_manager.get_qos_rule_details(rule_id, site=site_slug)
         if not rule:
             return {
                 "success": False,

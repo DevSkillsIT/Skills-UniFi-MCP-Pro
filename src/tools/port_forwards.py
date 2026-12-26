@@ -6,6 +6,7 @@ import json
 import logging
 from typing import Any, Dict, Optional
 
+from src.managers.connection_manager import write_scope
 from src.runtime import config, firewall_manager, server, system_manager
 from src.utils.confirmation import create_preview, should_auto_confirm, toggle_preview, update_preview
 from src.utils.permissions import parse_permission
@@ -218,7 +219,8 @@ async def toggle_port_forward(
 
         _site_id, _site_name, site_slug = await resolve_site_context(site, system_manager)
 
-        rule_obj = await firewall_manager.get_port_forward_by_id(port_forward_id, site=site_slug)
+        with write_scope():  # the preview must show the state the toggle will flip
+            rule_obj = await firewall_manager.get_port_forward_by_id(port_forward_id, site=site_slug)
         rule = rule_obj.raw if (rule_obj and hasattr(rule_obj, "raw")) else rule_obj
         if not rule:
             return {

@@ -69,6 +69,7 @@ def manager():
     connection.request = AsyncMock(return_value={"meta": {"rc": "ok"}, "data": []})
 
     device_manager = DeviceManager(connection)
+    device_manager.WRITE_SETTLE_SECONDS = 0
     device_manager.get_device_details = AsyncMock(return_value=_device())
     device_manager.get_country_channels = AsyncMock(return_value=COUNTRY)
     return device_manager

@@ -39,6 +39,7 @@ from src.utils.http_auth import BearerTokenMiddleware, configured_token, transpo
 from src.utils.lazy_tool_loader import setup_lazy_loading
 from src.utils.meta_tools import register_load_tools, register_meta_tools
 from src.utils.permissions import parse_permission  # noqa: E402
+from src.utils.secrets import guard_secrets  # noqa: E402
 from src.utils.tool_loader import auto_load_tools
 
 # Use the original FastMCP tool decorator (saved in runtime.py before wrapping)
@@ -129,7 +130,7 @@ def permissioned_tool(*d_args, **d_kwargs):  # acts like @server.tool
                 input_schema=input_schema,
                 output_schema=output_schema,
             )
-            return _original_tool_decorator(*d_args, **d_kwargs)(func)
+            return _original_tool_decorator(*d_args, **d_kwargs)(guard_secrets(func))
 
         # ALWAYS register in tool index (for discovery via unifi_tool_index)
         # This ensures manifest generation includes ALL tools regardless of permissions
@@ -152,7 +153,7 @@ def permissioned_tool(*d_args, **d_kwargs):  # acts like @server.tool
             wrapped = (
                 wrap_tool(func, tool_name or getattr(func, "__name__", "<tool>")) if diagnostics_enabled() else func
             )
-            return _original_tool_decorator(*d_args, **d_kwargs)(wrapped)
+            return _original_tool_decorator(*d_args, **d_kwargs)(guard_secrets(wrapped))
 
         # Permission denied - tool is in index but not callable via MCP
         logger.info(
@@ -249,6 +250,11 @@ async def main_async():
         logger.info("✅ Site whitelist validation enabled and working")
     except Exception as cfg_e:
         logger.error(f"Site configuration validation failed: {cfg_e}")
+        # Exiting makes the supervisor restart us, and each start logs in: after a
+        # rejected login that would keep hitting the account.
+        if wait := connection_manager._login_blocked_for():
+            logger.error(f"The login was rejected; waiting {wait}s before exiting.")
+            await asyncio.sleep(wait)
         raise
 
     # Register meta-tools first (always available regardless of mode)

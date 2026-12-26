@@ -45,8 +45,8 @@ async def resolve_site_context(site: Optional[str], system_manager) -> Tuple[str
         InvalidSiteParameterError: Site parameter validation failed
     """
     if site is None:
-        # Use current connection site as default
-        current_site = system_manager._connection.site
+        # The configured default, never the site of a request in flight
+        current_site = system_manager._connection.default_site
         site_info = await resolve_site_identifier(current_site)
         return (site_info["id"], site_info["display_name"], site_info["slug"])
 

@@ -192,9 +192,13 @@ async def get_ap_stats(
         aps = await stats_manager.get_ap_stats(duration_hours=duration_hours, site=site_slug)
         result: Dict[str, Any] = {"success": True, "count": len(aps), "ap_stats": aps}
         if include_channel_survey:
-            result["channel_survey"] = await stats_manager.get_channel_survey(
-                duration_hours=duration_hours, site=site_slug, min_signal_dbm=survey_min_signal_dbm
-            )
+            try:
+                result["channel_survey"] = await stats_manager.get_channel_survey(
+                    duration_hours=duration_hours, site=site_slug, min_signal_dbm=survey_min_signal_dbm
+                )
+            except Exception as e:
+                # The access points' own numbers still stand; the missing half is named.
+                result["channel_survey"], result["channel_survey_error"] = None, str(e)
         return inject_site_metadata(result, site_id, site_name, site_slug)
     except (SiteNotFoundError, SiteForbiddenError, InvalidSiteParameterError):
         raise
@@ -231,4 +235,71 @@ async def get_switch_stats(site: Optional[str] = None) -> Dict[str, Any]:
         raise
     except Exception as e:
         logger.error(f"Error getting switch statistics: {e}", exc_info=True)
+        return {"success": False, "error": str(e)}
+
+
+@server.tool(
+    name="unifi_list_client_sessions",
+    description="Histórico de conexões de clientes no UniFi Network — quando cada cliente entrou, quanto tempo ficou, em qual access point, quantas vezes trocou de AP, satisfação e tráfego, da mais recente para a mais antiga. Use quando precisar saber se um aparelho fica caindo, por onde ele andou ou quem estava conectado num período. Informe client_mac para um cliente só; sem ele, lista as conexões do site. Para o motivo de cada queda, use unifi_list_events com search.",
+)
+async def list_client_sessions(
+    client_mac: Optional[str] = None, duration_hours: int = 24, limit: int = 50, site: Optional[str] = None
+) -> Dict[str, Any]:
+    """Connections clients made to the network.
+
+    Args:
+        client_mac: Only this client. Every client of the site when omitted.
+        duration_hours: How far back to look.
+        limit: Sessions to return, up to 500.
+        site: Site slug or display name.
+    """
+    try:
+        site_id, site_name, site_slug = await resolve_site_context(site, system_manager)
+        limit = min(max(1, limit), 500)
+        sessions = await stats_manager.get_client_sessions(
+            client_mac=client_mac, duration_hours=duration_hours, limit=limit, site=site_slug
+        )
+        return inject_site_metadata(
+            {
+                "success": True,
+                "count": len(sessions),
+                "may_have_more": len(sessions) == limit,
+                "duration_hours": duration_hours,
+                "sessions": sessions,
+            },
+            site_id,
+            site_name,
+            site_slug,
+        )
+    except (SiteNotFoundError, SiteForbiddenError, InvalidSiteParameterError):
+        raise
+    except Exception as e:
+        logger.error(f"Error listing client sessions: {e}", exc_info=True)
+        return {"success": False, "error": str(e)}
+
+
+@server.tool(
+    name="unifi_list_wifi_anomalies",
+    description="Problemas de Wi-Fi que o próprio controlador UniFi Network detectou — latência alta, falha de DNS, sinal fraco, excesso de retransmissão, canal saturado e outros, por cliente ou access point, com quantas vezes ocorreu e quando foi a última. Use quando reclamarem de Wi-Fi lento ou instável e for preciso saber quem é afetado e por quê. Retorna do mais recorrente para o menos.",
+)
+async def list_wifi_anomalies(duration_hours: int = 24, site: Optional[str] = None) -> Dict[str, Any]:
+    """Wi-Fi problems detected by the controller.
+
+    Args:
+        duration_hours: How far back to look.
+        site: Site slug or display name.
+    """
+    try:
+        site_id, site_name, site_slug = await resolve_site_context(site, system_manager)
+        anomalies = await stats_manager.get_wifi_anomalies(duration_hours=duration_hours, site=site_slug)
+        return inject_site_metadata(
+            {"success": True, "count": len(anomalies), "duration_hours": duration_hours, "anomalies": anomalies},
+            site_id,
+            site_name,
+            site_slug,
+        )
+    except (SiteNotFoundError, SiteForbiddenError, InvalidSiteParameterError):
+        raise
+    except Exception as e:
+        logger.error(f"Error listing Wi-Fi anomalies: {e}", exc_info=True)
         return {"success": False, "error": str(e)}

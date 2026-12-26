@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional
 
 from src.utils.request_paths import object_id
 
-from .base_manager import SiteScopedManager
+from .base_manager import SiteScopedManager, read_modify_write
 
 logger = logging.getLogger("unifi-network-mcp")
 
@@ -149,6 +149,7 @@ class UsergroupManager(SiteScopedManager):
             logger.error(f"Error creating user group on site {target}: {e}", exc_info=True)
             return None
 
+    @read_modify_write
     async def update_usergroup(
         self, group_id: str, update_data: Dict[str, Any], site: Optional[str] = None
     ) -> bool:

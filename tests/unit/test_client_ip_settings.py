@@ -50,6 +50,8 @@ class TestClientIPSettings:
         write_envelope = write_result if write_result is not None else {"meta": {"rc": "ok"}, "data": []}
 
         async def _request(api_request, return_raw=False, site=None):
+            if api_request.path == "/rest/networkconf":
+                return [{"_id": "5f00000000000000000000d1", "name": "LAN", "ip_subnet": "192.168.1.1/24"}]
             if api_request.method.lower() == "get":
                 return [client_raw]
             return write_envelope if return_raw else write_envelope.get("data")
@@ -94,6 +96,7 @@ class TestClientIPSettings:
         api_request = _last_write(mock_connection)
         assert api_request.data["use_fixedip"] is True
         assert api_request.data["fixed_ip"] == "192.168.1.100"
+        assert api_request.data["network_id"] == "5f00000000000000000000d1"
 
     @pytest.mark.asyncio
     async def test_set_fixed_ip_only_ip(self, client_manager, mock_connection, mock_client):

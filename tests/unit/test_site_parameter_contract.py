@@ -23,10 +23,6 @@ TOOLS_DIR = Path(__file__).resolve().parents[2] / "src" / "tools"
 SITE_EXEMPT = {
     # Lists the sites themselves; asking it to pick one is circular.
     "unifi_list_sites",
-    # Returns a fixed catalogue of event-type prefixes. The list is the same on
-    # every site and is never read from the controller, so there is nothing for
-    # a site to select.
-    "unifi_get_event_types",
 }
 
 TOOL_DECORATORS = {"tool", "permissioned_tool", "_original_tool"}

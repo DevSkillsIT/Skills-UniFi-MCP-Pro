@@ -327,7 +327,11 @@ NETWORK_SCHEMA = {
         {
             "if": {"properties": {"vlan_enabled": {"enum": [True]}}},
             "then": {"required": ["vlan"]},
-        }
+        },
+        {
+            "if": {"properties": {"purpose": {"enum": ["vlan-only"]}}},
+            "then": {"required": ["vlan"]},
+        },
     ],
 }
 

@@ -1,9 +1,9 @@
 {
-  "count": 87,
+  "count": 92,
   "generated_by": "scripts/generate_tool_manifest.py",
   "module_map": {
-    "unifi_archive_alarm": "src.tools.events",
-    "unifi_archive_all_alarms": "src.tools.events",
+    "unifi_archive_alarm": "src.tools.alarm_archive",
+    "unifi_archive_all_alarms": "src.tools.alarm_archive",
     "unifi_authorize_guest": "src.tools.clients",
     "unifi_batch": "src.utils.meta_tools",
     "unifi_batch_status": "src.utils.meta_tools",
@@ -49,7 +49,10 @@
     "unifi_get_vpn_config_details": "src.tools.vpn",
     "unifi_get_wlan_details": "src.tools.network",
     "unifi_list_alarms": "src.tools.events",
+    "unifi_list_ap_groups": "src.tools.network",
+    "unifi_list_backups": "src.tools.system",
     "unifi_list_blocked_clients": "src.tools.clients",
+    "unifi_list_client_sessions": "src.tools.stats",
     "unifi_list_clients": "src.tools.clients",
     "unifi_list_devices": "src.tools.devices",
     "unifi_list_events": "src.tools.events",
@@ -58,6 +61,7 @@
     "unifi_list_ip_groups": "src.tools.firewall",
     "unifi_list_networks": "src.tools.network",
     "unifi_list_port_forwards": "src.tools.port_forwards",
+    "unifi_list_port_profiles": "src.tools.network",
     "unifi_list_qos_rules": "src.tools.qos",
     "unifi_list_sites": "src.tools.system",
     "unifi_list_static_routes": "src.tools.routing",
@@ -65,6 +69,7 @@
     "unifi_list_user_groups": "src.tools.usergroups",
     "unifi_list_vouchers": "src.tools.hotspot",
     "unifi_list_vpn_configs": "src.tools.vpn",
+    "unifi_list_wifi_anomalies": "src.tools.stats",
     "unifi_list_wlans": "src.tools.network",
     "unifi_load_tools": "src.utils.meta_tools",
     "unifi_lookup_by_ip": "src.tools.clients",
@@ -749,7 +754,7 @@
       }
     },
     {
-      "description": "Informa\u00e7\u00f5es detalhadas de equipamento UniFi Network espec\u00edfico \u2014 busca por endere\u00e7o MAC com dados completos de dispositivo, hardware, firmware e status operacional. Use quando precisar diagn\u00f3stico aprofundado de access point, switch, gateway ou aparelho gerenciado. Retorna modelo, IP, uptime, vers\u00e3o e m\u00e9tricas espec\u00edficas do equipamento no controlador UniFi.",
+      "description": "Informa\u00e7\u00f5es detalhadas de equipamento UniFi Network espec\u00edfico \u2014 busca por endere\u00e7o MAC com dados completos de dispositivo, hardware, firmware e status operacional. Use quando precisar diagn\u00f3stico aprofundado de access point, switch, gateway ou aparelho gerenciado. Retorna modelo, IP, uptime, vers\u00e3o, em qual switch e porta est\u00e1 ligado e, em switches, o que cada porta alimenta.",
       "name": "unifi_get_device_details",
       "schema": {
         "input": {
@@ -792,11 +797,15 @@
       }
     },
     {
-      "description": "Prefixos de tipo de evento reconhecidos pelo UniFi Network \u2014 cat\u00e1logo das categorias de ocorr\u00eancia (switch, access point, gateway, IPS, admin) aceitas como filtro. Use antes de filtrar o log, quando precisar descobrir qual prefixo corresponde \u00e0 categoria desejada. Retorna a lista de prefixos com descri\u00e7\u00e3o, prontos para o par\u00e2metro event_type de unifi_list_events.",
+      "description": "Tipos de evento registrados no site UniFi Network nos \u00faltimos 7 dias \u2014 nome exato, categoria, severidade e quantidade de cada um, do mais frequente para o menos. Use antes de filtrar o log com event_type em unifi_list_events, ou para ter um panorama do que mais acontece no site. Conta os 1000 eventos mais recentes; se events_total for maior, um tipo raro pode ficar de fora. Retorna tamb\u00e9m as categorias e severidades aceitas como filtro.",
       "name": "unifi_get_event_types",
       "schema": {
         "input": {
-          "properties": {},
+          "properties": {
+            "site": {
+              "type": "string"
+            }
+          },
           "type": "object"
         }
       }
@@ -836,13 +845,16 @@
       }
     },
     {
-      "description": "Detalhes completos de rede UniFi Network espec\u00edfica \u2014 informa\u00e7\u00f5es de VLAN, LAN, subnet e gateway identificados por ID \u00fanico de segmento ou configura\u00e7\u00e3o de rede. Use quando precisar auditar network espec\u00edfica, validar VLAN ou revisar configura\u00e7\u00e3o de subnet. Retorna nome, VLAN ID, endere\u00e7amento IP e DHCP da rede no controlador UniFi.",
+      "description": "Detalhes completos de rede UniFi Network espec\u00edfica \u2014 informa\u00e7\u00f5es de VLAN, LAN, subnet e gateway identificados por ID \u00fanico de segmento ou configura\u00e7\u00e3o de rede. Use quando precisar auditar network espec\u00edfica, validar VLAN ou revisar configura\u00e7\u00e3o de subnet. Retorna nome, VLAN ID, endere\u00e7amento IP e DHCP da rede no controlador UniFi. Senhas e chaves saem mascaradas; use reveal_secrets=true s\u00f3 quando o usu\u00e1rio pedir o segredo.",
       "name": "unifi_get_network_details",
       "schema": {
         "input": {
           "properties": {
             "network_id": {
               "type": "string"
+            },
+            "reveal_secrets": {
+              "type": "boolean"
             },
             "site": {
               "type": "string"
@@ -913,11 +925,14 @@
       }
     },
     {
-      "description": "Configura\u00e7\u00f5es gerais do site UniFi Network \u2014 c\u00f3digo de pa\u00eds, fuso hor\u00e1rio, par\u00e2metros de monitoramento de conectividade e demais ajustes de n\u00edvel de site. Use quando precisar consultar settings globais do site, verificar o fuso hor\u00e1rio configurado ou auditar par\u00e2metros de monitoramento. Retorna o objeto de configura\u00e7\u00e3o do site indicado no controlador UniFi.",
+      "description": "Configura\u00e7\u00f5es gerais do site UniFi Network \u2014 c\u00f3digo de pa\u00eds, fuso hor\u00e1rio, par\u00e2metros de monitoramento de conectividade e demais ajustes de n\u00edvel de site. Use quando precisar consultar settings globais do site, verificar o fuso hor\u00e1rio configurado ou auditar par\u00e2metros de monitoramento. Retorna o objeto de configura\u00e7\u00e3o do site indicado no controlador UniFi. Senhas e chaves (SSH dos equipamentos, RADIUS, SNMP) saem mascaradas; use reveal_secrets=true s\u00f3 quando o usu\u00e1rio pedir o segredo.",
       "name": "unifi_get_site_settings",
       "schema": {
         "input": {
           "properties": {
+            "reveal_secrets": {
+              "type": "boolean"
+            },
             "site": {
               "type": "string"
             }
@@ -927,11 +942,14 @@
       }
     },
     {
-      "description": "Configura\u00e7\u00f5es SNMP do site UniFi Network \u2014 estado de habilita\u00e7\u00e3o e community string do protocolo de monitoramento. Use quando precisar consultar SNMP configurado, verificar a community ou auditar a integra\u00e7\u00e3o de monitoramento. Retorna os settings SNMP do site indicado no controlador UniFi.",
+      "description": "Configura\u00e7\u00f5es SNMP do site UniFi Network \u2014 estado de habilita\u00e7\u00e3o e community string do protocolo de monitoramento. Use quando precisar consultar SNMP configurado, verificar a community ou auditar a integra\u00e7\u00e3o de monitoramento. Retorna os settings SNMP do site indicado no controlador UniFi. A community sai mascarada; use reveal_secrets=true s\u00f3 quando o usu\u00e1rio pedir o valor.",
       "name": "unifi_get_snmp_settings",
       "schema": {
         "input": {
           "properties": {
+            "reveal_secrets": {
+              "type": "boolean"
+            },
             "site": {
               "type": "string"
             }
@@ -1077,13 +1095,16 @@
       }
     },
     {
-      "description": "Detalhes completos de configura\u00e7\u00e3o VPN UniFi Network espec\u00edfica \u2014 informa\u00e7\u00f5es de t\u00fanel site-to-site, acesso remoto ou par\u00e2metros de conectividade identificados por ID \u00fanico. Use quando precisar auditar VPN espec\u00edfica, validar t\u00fanel ou revisar endpoints. Retorna tipo, protocolo, credenciais e settings da VPN config no controlador UniFi.",
+      "description": "Detalhes completos de configura\u00e7\u00e3o VPN UniFi Network espec\u00edfica \u2014 informa\u00e7\u00f5es de t\u00fanel site-to-site, acesso remoto ou par\u00e2metros de conectividade identificados por ID \u00fanico. Use quando precisar auditar VPN espec\u00edfica, validar t\u00fanel ou revisar endpoints. Retorna tipo, protocolo e settings da VPN config no controlador UniFi. Senhas e chaves saem mascaradas; use reveal_secrets=true s\u00f3 quando o usu\u00e1rio pedir o segredo.",
       "name": "unifi_get_vpn_config_details",
       "schema": {
         "input": {
           "properties": {
             "config_id": {
               "type": "string"
+            },
+            "reveal_secrets": {
+              "type": "boolean"
             },
             "site": {
               "type": "string"
@@ -1097,11 +1118,14 @@
       }
     },
     {
-      "description": "Detalhes completos de uma rede wireless UniFi Network \u2014 configura\u00e7\u00e3o integral do SSID identificado por ID, incluindo seguran\u00e7a, banda, VLAN associada e pol\u00edticas. Use quando precisar auditar uma WLAN espec\u00edfica, validar a configura\u00e7\u00e3o WiFi ou revisar a autentica\u00e7\u00e3o. Retorna a configura\u00e7\u00e3o bruta do SSID no site indicado do controlador UniFi.",
+      "description": "Detalhes completos de uma rede wireless UniFi Network \u2014 configura\u00e7\u00e3o integral do SSID identificado por ID, incluindo seguran\u00e7a, banda, VLAN associada e pol\u00edticas. Use quando precisar auditar uma WLAN espec\u00edfica, validar a configura\u00e7\u00e3o WiFi ou revisar a autentica\u00e7\u00e3o. Retorna a configura\u00e7\u00e3o bruta do SSID no site indicado do controlador UniFi. Senhas e chaves saem mascaradas; use reveal_secrets=true s\u00f3 quando o usu\u00e1rio pedir o segredo.",
       "name": "unifi_get_wlan_details",
       "schema": {
         "input": {
           "properties": {
+            "reveal_secrets": {
+              "type": "boolean"
+            },
             "site": {
               "type": "string"
             },
@@ -1117,7 +1141,7 @@
       }
     },
     {
-      "description": "Alarmes do controlador UniFi Network \u2014 notifica\u00e7\u00f5es cr\u00edticas, avisos de seguran\u00e7a e falhas de conectividade que ainda n\u00e3o foram arquivadas. Use quando precisar monitorar a sa\u00fade da rede, identificar equipamentos com falha ou revisar avisos pendentes. Retorna lista com severidade, mensagem e timestamp; include_archived=true acrescenta os alarmes j\u00e1 arquivados no controlador UniFi.",
+      "description": "Alarmes do controlador UniFi Network \u2014 ocorr\u00eancias de severidade alta e muito alta do site, como equipamento fora do ar e falha de seguran\u00e7a, nos \u00faltimos 30 dias. Use quando precisar saber o que \u00e9 grave antes de olhar o hist\u00f3rico completo em unifi_list_events. Retorna hor\u00e1rio, severidade, mensagem e equipamento; include_archived s\u00f3 tem efeito em controladores antigos, porque o log atual n\u00e3o guarda estado de arquivado.",
       "name": "unifi_list_alarms",
       "schema": {
         "input": {
@@ -1128,6 +1152,37 @@
             "limit": {
               "type": "integer"
             },
+            "site": {
+              "type": "string"
+            },
+            "within_hours": {
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        }
+      }
+    },
+    {
+      "description": "Grupos de access points do site UniFi Network \u2014 nome, id, quais APs fazem parte e quais redes Wi-Fi cada grupo transmite. Use quando precisar saber onde um SSID aparece, por que ele n\u00e3o aparece em certo local, ou para obter o id que unifi_create_wlan e unifi_update_wlan aceitam em ap_group_ids.",
+      "name": "unifi_list_ap_groups",
+      "schema": {
+        "input": {
+          "properties": {
+            "site": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      }
+    },
+    {
+      "description": "Backups autom\u00e1ticos guardados no controlador UniFi Network \u2014 data, vers\u00e3o, tamanho e tipo de cada um, do mais novo para o mais antigo. Use quando precisar conferir se o backup do controlador est\u00e1 em dia ou antes de atualizar a vers\u00e3o. \u00c9 do controlador inteiro, n\u00e3o de um site. N\u00e3o cria nem baixa backup.",
+      "name": "unifi_list_backups",
+      "schema": {
+        "input": {
+          "properties": {
             "site": {
               "type": "string"
             }
@@ -1142,6 +1197,29 @@
       "schema": {
         "input": {
           "properties": {
+            "site": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      }
+    },
+    {
+      "description": "Hist\u00f3rico de conex\u00f5es de clientes no UniFi Network \u2014 quando cada cliente entrou, quanto tempo ficou, em qual access point, quantas vezes trocou de AP, satisfa\u00e7\u00e3o e tr\u00e1fego, da mais recente para a mais antiga. Use quando precisar saber se um aparelho fica caindo, por onde ele andou ou quem estava conectado num per\u00edodo. Informe client_mac para um cliente s\u00f3; sem ele, lista as conex\u00f5es do site. Para o motivo de cada queda, use unifi_list_events com search.",
+      "name": "unifi_list_client_sessions",
+      "schema": {
+        "input": {
+          "properties": {
+            "client_mac": {
+              "type": "string"
+            },
+            "duration_hours": {
+              "type": "integer"
+            },
+            "limit": {
+              "type": "integer"
+            },
             "site": {
               "type": "string"
             }
@@ -1177,7 +1255,7 @@
       }
     },
     {
-      "description": "Equipamentos de rede UniFi Network adotados pelo controlador \u2014 lista completa de access points, switches, gateways e PDUs gerenciados. Use quando precisar visualizar dispositivos de infraestrutura, auditar hardware ou monitorar equipamentos da rede UniFi. Retorna lista otimizada com campos essenciais (nome, tipo, status, IP, modelo) para consultas eficientes no controlador UniFi.",
+      "description": "Equipamentos de rede UniFi Network adotados pelo controlador \u2014 lista completa de access points, switches, gateways e PDUs gerenciados. Use quando precisar visualizar dispositivos de infraestrutura, auditar hardware ou monitorar equipamentos da rede UniFi. Retorna nome, tipo, status, IP, modelo e em qual switch e porta cada um est\u00e1 ligado (connected_to), o que d\u00e1 o mapa da rede do site em uma chamada.",
       "name": "unifi_list_devices",
       "schema": {
         "input": {
@@ -1200,16 +1278,25 @@
       }
     },
     {
-      "description": "Eventos do controlador UniFi Network \u2014 hist\u00f3rico de conex\u00f5es de clientes, mudan\u00e7as de estado de equipamentos e ocorr\u00eancias do sistema dentro da janela informada. Use quando precisar auditar logs, rastrear a\u00e7\u00f5es de usu\u00e1rios ou investigar problemas de infraestrutura. Retorna lista cronol\u00f3gica com timestamp, tipo e descri\u00e7\u00e3o; filtre por prefixo com event_type (cat\u00e1logo em unifi_get_event_types).",
+      "description": "Eventos do controlador UniFi Network \u2014 quedas e reconex\u00f5es de clientes e equipamentos, troca de canal, falhas de porta, PoE e atualiza\u00e7\u00f5es, do mais recente para o mais antigo. Use quando precisar investigar por que algo caiu, quem reconecta toda hora ou o que mudou no site. Para achar um cliente, AP ou SSID use search com o nome ou o MAC; para ver s\u00f3 a infraestrutura use categories=['UNIFI_DEVICES','UNIFI_ETHERNET_PORTS','POWER']. Retorna hor\u00e1rio, tipo, severidade, mensagem, cliente e equipamento; total diz quantos existem na janela.",
       "name": "unifi_list_events",
       "schema": {
         "input": {
           "properties": {
+            "categories": {
+              "type": "string"
+            },
             "event_type": {
               "type": "string"
             },
             "limit": {
               "type": "integer"
+            },
+            "search": {
+              "type": "string"
+            },
+            "severities": {
+              "type": "string"
             },
             "site": {
               "type": "string"
@@ -1287,6 +1374,20 @@
     {
       "description": "Regras de port forwarding do controlador UniFi Network \u2014 redirecionamentos de portas, mapeamentos NAT e exposi\u00e7\u00e3o de servi\u00e7os internos para acesso externo via WAN. Use quando precisar listar port forwards, auditar NAT ou revisar exposi\u00e7\u00e3o de servi\u00e7os. Retorna lista completa de regras com protocolo, porta externa, IP interno e porta de destino no controlador UniFi.",
       "name": "unifi_list_port_forwards",
+      "schema": {
+        "input": {
+          "properties": {
+            "site": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      }
+    },
+    {
+      "description": "Perfis de porta de switch do site UniFi Network \u2014 nome, id, VLAN nativa, VLANs marcadas ou exclu\u00eddas, PoE e velocidade. Use quando precisar aplicar um perfil numa porta com unifi_manage_device action='set_port', que recebe o id em portconf_id, ou auditar a padroniza\u00e7\u00e3o das portas.",
+      "name": "unifi_list_port_profiles",
       "schema": {
         "input": {
           "properties": {
@@ -1393,6 +1494,23 @@
       }
     },
     {
+      "description": "Problemas de Wi-Fi que o pr\u00f3prio controlador UniFi Network detectou \u2014 lat\u00eancia alta, falha de DNS, sinal fraco, excesso de retransmiss\u00e3o, canal saturado e outros, por cliente ou access point, com quantas vezes ocorreu e quando foi a \u00faltima. Use quando reclamarem de Wi-Fi lento ou inst\u00e1vel e for preciso saber quem \u00e9 afetado e por qu\u00ea. Retorna do mais recorrente para o menos.",
+      "name": "unifi_list_wifi_anomalies",
+      "schema": {
+        "input": {
+          "properties": {
+            "duration_hours": {
+              "type": "integer"
+            },
+            "site": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      }
+    },
+    {
       "description": "Redes wireless do site UniFi Network \u2014 SSIDs, WLANs e configura\u00e7\u00f5es de access points para conectividade WiFi, guest network ou redes corporativas sem fio. Use quando precisar listar WLANs, auditar SSIDs ou revisar wireless. Retorna nome, estado, seguran\u00e7a, rede associada e grupo de usu\u00e1rios de cada SSID do site indicado no controlador UniFi.",
       "name": "unifi_list_wlans",
       "schema": {
@@ -1464,13 +1582,16 @@
       }
     },
     {
-      "description": "A\u00e7\u00f5es de gerenciamento sobre um equipamento UniFi Network \u2014 reiniciar, adotar, renomear, piscar o LED de localiza\u00e7\u00e3o, atualizar firmware, configurar o r\u00e1dio de um access point (canal, largura e pot\u00eancia manuais) e configurar uma porta de switch (nome, PoE, VLAN nativa, perfil de porta, habilita\u00e7\u00e3o). Use quando precisar agir sobre um dispositivo espec\u00edfico em vez de apenas consult\u00e1-lo. Cada a\u00e7\u00e3o exige o endere\u00e7o MAC do equipamento e a a\u00e7\u00e3o desejada; reiniciar, adotar e atualizar firmware exigem confirm=true expl\u00edcito por serem imediatas e irrevers\u00edveis no controlador UniFi.",
+      "description": "A\u00e7\u00f5es de gerenciamento sobre um equipamento UniFi Network \u2014 reiniciar, adotar, renomear, piscar o LED de localiza\u00e7\u00e3o, atualizar firmware, reenviar a configura\u00e7\u00e3o (force_provision), configurar o r\u00e1dio de um access point (canal, largura e pot\u00eancia manuais), configurar uma porta de switch (nome, PoE, VLAN nativa, perfil de porta, habilita\u00e7\u00e3o) e religar o PoE de uma porta (power_cycle_port), que reinicia a c\u00e2mera, o telefone ou o AP ligado nela. Use quando precisar agir sobre um dispositivo espec\u00edfico em vez de apenas consult\u00e1-lo. Exige o MAC ou o nome do equipamento e a a\u00e7\u00e3o. A\u00e7\u00f5es que derrubam algo pedem confirm=true depois da pr\u00e9via. A porta de uplink do switch nunca \u00e9 alterada, s\u00f3 renomeada.",
       "name": "unifi_manage_device",
       "schema": {
         "input": {
           "properties": {
             "action": {
               "type": "string"
+            },
+            "allow_connected_device": {
+              "type": "boolean"
             },
             "band": {
               "type": "string"
@@ -1603,6 +1724,9 @@
               "type": "string"
             },
             "mac_address": {
+              "type": "string"
+            },
+            "network_id": {
               "type": "string"
             },
             "site": {

@@ -15,11 +15,12 @@ from src.exceptions import (
     SiteForbiddenError,
     SiteNotFoundError,
 )
-from src.runtime import config, network_manager, server, system_manager
+from src.runtime import config, device_manager, network_manager, server, system_manager
 from src.utils.confirmation import create_preview, should_auto_confirm, update_preview
 from src.utils.permissions import parse_permission
+from src.utils.secrets import redact_secrets
 from src.utils.site_context import inject_site_metadata, resolve_site_context
-from src.utils.write_verification import verify_write
+from src.utils.write_verification import read_back, verify_write
 from src.validator_registry import UniFiValidatorRegistry
 
 logger = logging.getLogger(__name__)
@@ -70,7 +71,7 @@ async def list_networks(site: Optional[str] = None) -> Dict[str, Any]:
             {
                 "success": True,
                 "count": len(networks_raw),
-                "networks": networks_raw,
+                "networks": redact_secrets(networks_raw),
             },
             site_id,
             site_name,
@@ -86,15 +87,18 @@ async def list_networks(site: Optional[str] = None) -> Dict[str, Any]:
 
 @server.tool(
     name="unifi_get_network_details",
-    description="Detalhes completos de rede UniFi Network específica — informações de VLAN, LAN, subnet e gateway identificados por ID único de segmento ou configuração de rede. Use quando precisar auditar network específica, validar VLAN ou revisar configuração de subnet. Retorna nome, VLAN ID, endereçamento IP e DHCP da rede no controlador UniFi.",
+    description="Detalhes completos de rede UniFi Network específica — informações de VLAN, LAN, subnet e gateway identificados por ID único de segmento ou configuração de rede. Use quando precisar auditar network específica, validar VLAN ou revisar configuração de subnet. Retorna nome, VLAN ID, endereçamento IP e DHCP da rede no controlador UniFi. Senhas e chaves saem mascaradas; use reveal_secrets=true só quando o usuário pedir o segredo.",
 )
-async def get_network_details(network_id: str, site: Optional[str] = None) -> Dict[str, Any]:
+async def get_network_details(
+    network_id: str, site: Optional[str] = None, reveal_secrets: bool = False
+) -> Dict[str, Any]:
     """
     Implementation for getting network details with multi-site support.
 
     Args:
         network_id: The _id of the network
         site: Optional site name/slug. If None, uses current default site
+        reveal_secrets: Return passwords and keys in clear text instead of masked.
 
     Returns:
         Dict with network details and site metadata
@@ -114,7 +118,7 @@ async def get_network_details(network_id: str, site: Optional[str] = None) -> Di
             return inject_site_metadata(
                 {
                     "success": True,
-                    "network": network_raw,
+                    "network": network_raw if reveal_secrets else redact_secrets(network_raw),
                 },
                 site_id,
                 site_name,
@@ -210,14 +214,14 @@ async def update_network(
         # Perform the update
         success = await network_manager.update_network(network_id, validated_data, site=site_slug)
         if success:
-            updated = await network_manager.get_network_details(network_id, site=site_slug)
+            updated = await read_back(network_manager.get_network_details(network_id, site=site_slug))
             return inject_site_metadata(
                 {
                     "success": True,
                     "network_id": network_id,
                     "requested_fields": list(validated_data.keys()),
                     **verify_write(validated_data, updated, before=current),
-                    "details": updated,
+                    "details": redact_secrets(updated),
                 },
                 site_id,
                 site_name,
@@ -297,7 +301,7 @@ async def create_network(
                 {
                     "success": True,
                     "network_id": result.get("_id"),
-                    "details": result,
+                    "details": redact_secrets(result),
                 },
                 site_id,
                 site_name,
@@ -349,6 +353,7 @@ async def list_wlans(site: Optional[str] = None) -> Dict[str, Any]:
                 "network_id": w.get("networkconf_id"),
                 "usergroup_id": w.get("usergroup_id"),
                 "wlan_band": w.get("wlan_band"),
+                "wpa3": "transition" if w.get("wpa3_transition") else bool(w.get("wpa3_support")),
             }
             for w in wlans_raw
         ]
@@ -371,15 +376,18 @@ async def list_wlans(site: Optional[str] = None) -> Dict[str, Any]:
 
 @server.tool(
     name="unifi_get_wlan_details",
-    description="Detalhes completos de uma rede wireless UniFi Network — configuração integral do SSID identificado por ID, incluindo segurança, banda, VLAN associada e políticas. Use quando precisar auditar uma WLAN específica, validar a configuração WiFi ou revisar a autenticação. Retorna a configuração bruta do SSID no site indicado do controlador UniFi.",
+    description="Detalhes completos de uma rede wireless UniFi Network — configuração integral do SSID identificado por ID, incluindo segurança, banda, VLAN associada e políticas. Use quando precisar auditar uma WLAN específica, validar a configuração WiFi ou revisar a autenticação. Retorna a configuração bruta do SSID no site indicado do controlador UniFi. Senhas e chaves saem mascaradas; use reveal_secrets=true só quando o usuário pedir o segredo.",
 )
-async def get_wlan_details(wlan_id: str, site: Optional[str] = None) -> Dict[str, Any]:
+async def get_wlan_details(
+    wlan_id: str, site: Optional[str] = None, reveal_secrets: bool = False
+) -> Dict[str, Any]:
     """Read the full configuration of one SSID.
 
     Args:
         wlan_id: The WLAN `_id`. IDs are site-scoped, so an ID from one site
             will not resolve on another.
         site: Site slug or display name.
+        reveal_secrets: Return passwords and keys in clear text instead of masked.
     """
     if not parse_permission(config.permissions, "wlans", "read"):
         logger.warning(f"Permission denied for getting WLAN details ({wlan_id}).")
@@ -396,11 +404,12 @@ async def get_wlan_details(wlan_id: str, site: Optional[str] = None) -> Dict[str
                 site_name,
                 site_slug,
             )
+        wlan_raw = json.loads(json.dumps(wlan, default=str))
         return inject_site_metadata(
             {
                 "success": True,
                 "wlan_id": wlan_id,
-                "details": json.loads(json.dumps(wlan, default=str)),
+                "details": wlan_raw if reveal_secrets else redact_secrets(wlan_raw),
             },
             site_id,
             site_name,
@@ -449,9 +458,8 @@ async def update_wlan(
               `mac_filter_enabled`, `mac_filter_policy`, `mac_filter_list`
             - Scheduling: `schedule_with_duration`
 
-            One dependency is not obvious and the controller does not report it:
-            `minrate_*_data_rate_kbps` is clamped to a default unless
-            `minrate_setting_preference` is set to "manual" in the same call.
+            Setting `minrate_*_data_rate_kbps` also turns on the band's minimum
+            rate and the manual mode it depends on, unless the call says otherwise.
 
         confirm: Must be True to apply; otherwise a preview is returned.
         site: Site slug or display name. This is a write: passing the wrong
@@ -519,7 +527,7 @@ async def update_wlan(
         # Read back rather than echo the request: the controller is the authority
         # on what was actually stored, and it answers rc=ok for a field name it
         # does not recognise.
-        updated_wlan = await network_manager.get_wlan_details(wlan_id, site=site_slug)
+        updated_wlan = await read_back(network_manager.get_wlan_details(wlan_id, site=site_slug))
         verification = verify_write(validated_data, updated_wlan, before=current)
         return inject_site_metadata(
             {
@@ -527,7 +535,7 @@ async def update_wlan(
                 "wlan_id": wlan_id,
                 "requested_fields": updated_fields_list,
                 **verification,
-                "details": json.loads(json.dumps(updated_wlan, default=str)),
+                "details": redact_secrets(json.loads(json.dumps(updated_wlan, default=str))),
             },
             site_id,
             site_name,
@@ -610,7 +618,7 @@ async def create_wlan(
                 "success": True,
                 "message": f"WLAN '{payload['name']}' created successfully.",
                 "wlan_id": created_wlan.get("_id"),
-                "details": json.loads(json.dumps(created_wlan, default=str)),
+                "details": redact_secrets(json.loads(json.dumps(created_wlan, default=str))),
             },
             site_id,
             site_name,
@@ -620,4 +628,82 @@ async def create_wlan(
         raise
     except Exception as e:
         logger.error(f"Error creating WLAN: {e}", exc_info=True)
+        return {"success": False, "error": str(e)}
+
+
+@server.tool(
+    name="unifi_list_ap_groups",
+    description="Grupos de access points do site UniFi Network — nome, id, quais APs fazem parte e quais redes Wi-Fi cada grupo transmite. Use quando precisar saber onde um SSID aparece, por que ele não aparece em certo local, ou para obter o id que unifi_create_wlan e unifi_update_wlan aceitam em ap_group_ids.",
+)
+async def list_ap_groups(site: Optional[str] = None) -> Dict[str, Any]:
+    """AP groups with their access points and SSIDs by name.
+
+    Args:
+        site: Site slug or display name.
+    """
+    try:
+        site_id, site_name, site_slug = await resolve_site_context(site, system_manager)
+        groups = await network_manager.get_ap_groups(site=site_slug)
+        wlans = [w.raw if hasattr(w, "raw") else w for w in await network_manager.get_wlans(site=site_slug)]
+        devices = [d.raw if hasattr(d, "raw") else d for d in await device_manager.get_devices(site=site_slug)]
+        names = {str(d.get("mac")).lower(): d.get("name") or d.get("mac") for d in devices}
+        listed = [
+            {
+                "id": g.get("_id"),
+                "name": g.get("name"),
+                "access_points": [names.get(str(m).lower(), m) for m in g.get("device_macs") or []],
+                "wlans": [w.get("name") for w in wlans if w.get("enabled") and g.get("_id") in (w.get("ap_group_ids") or [])],
+                "disabled_wlans": [
+                    w.get("name") for w in wlans if not w.get("enabled") and g.get("_id") in (w.get("ap_group_ids") or [])
+                ],
+            }
+            for g in groups
+        ]
+        return inject_site_metadata(
+            {"success": True, "count": len(listed), "ap_groups": listed}, site_id, site_name, site_slug
+        )
+    except (SiteNotFoundError, SiteForbiddenError, InvalidSiteParameterError):
+        raise
+    except Exception as e:
+        logger.error(f"Error listing AP groups: {e}", exc_info=True)
+        return {"success": False, "error": str(e)}
+
+
+@server.tool(
+    name="unifi_list_port_profiles",
+    description="Perfis de porta de switch do site UniFi Network — nome, id, VLAN nativa, VLANs marcadas ou excluídas, PoE e velocidade. Use quando precisar aplicar um perfil numa porta com unifi_manage_device action='set_port', que recebe o id em portconf_id, ou auditar a padronização das portas.",
+)
+async def list_port_profiles(site: Optional[str] = None) -> Dict[str, Any]:
+    """Switch port profiles, with networks by name.
+
+    Args:
+        site: Site slug or display name.
+    """
+    try:
+        site_id, site_name, site_slug = await resolve_site_context(site, system_manager)
+        profiles = await network_manager.get_port_profiles(site=site_slug)
+        networks = [n.raw if hasattr(n, "raw") else n for n in await network_manager.get_networks(site=site_slug)]
+        names = {n.get("_id"): n.get("name") for n in networks}
+        listed = [
+            {
+                "id": profile.get("_id"),
+                "name": profile.get("name"),
+                "forward": profile.get("forward"),
+                "native_network": names.get(profile.get("native_networkconf_id"), profile.get("native_networkconf_id")),
+                "tagged_networks": [names.get(i, i) for i in profile.get("tagged_networkconf_ids") or []],
+                "excluded_networks": [names.get(i, i) for i in profile.get("excluded_networkconf_ids") or []],
+                "poe_mode": profile.get("poe_mode"),
+                "autoneg": profile.get("autoneg"),
+                "speed_mbps": profile.get("speed"),
+                "isolation": profile.get("isolation"),
+            }
+            for profile in profiles
+        ]
+        return inject_site_metadata(
+            {"success": True, "count": len(listed), "port_profiles": listed}, site_id, site_name, site_slug
+        )
+    except (SiteNotFoundError, SiteForbiddenError, InvalidSiteParameterError):
+        raise
+    except Exception as e:
+        logger.error(f"Error listing port profiles: {e}", exc_info=True)
         return {"success": False, "error": str(e)}

@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from src.utils.request_paths import object_id
 
-from .base_manager import SiteScopedManager
+from .base_manager import SiteScopedManager, read_modify_write
 
 logger = logging.getLogger("unifi-network-mcp")
 
@@ -77,6 +77,8 @@ class VpnManager(SiteScopedManager):
     VPN configurations are retrieved from the networkconf API and filtered
     based on purpose and vpn_type fields.
     """
+
+    WRITE_GROUP = "networkconf"
 
     # ------------------------------------------------------------------
     # Reads
@@ -265,6 +267,7 @@ class VpnManager(SiteScopedManager):
             logger.error(f"Error creating VPN configuration '{name}': {e}")
             return None
 
+    @read_modify_write
     async def update_vpn_config(
         self, config_id: str, update_data: Dict[str, Any], site: Optional[str] = None
     ) -> bool:
@@ -403,6 +406,7 @@ class VpnManager(SiteScopedManager):
             logger.info(f"VPN server {server.get('name', server_id)} {'enabled' if enabled else 'disabled'}")
         return result
 
+    @read_modify_write
     async def toggle_vpn_config(self, config_id: str, site: Optional[str] = None) -> bool:
         """Flip a VPN configuration's enabled state.
 

@@ -23,7 +23,7 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
-from src.bootstrap import load_config, logger, DEFAULT_SITE
+from src.bootstrap import DEFAULT_SITE, load_config, logger, parse_bool
 from src.managers.client_manager import ClientManager
 from src.managers.connection_manager import ConnectionManager
 from src.managers.device_manager import DeviceManager
@@ -103,7 +103,7 @@ def get_connection_manager() -> ConnectionManager:
         password=cfg.password,
         port=cfg.port,
         site=getattr(cfg, "site", None) or DEFAULT_SITE,
-        verify_ssl=cfg.verify_ssl,
+        verify_ssl=parse_bool(cfg.verify_ssl, "UNIFI_VERIFY_SSL"),
     )
 
 

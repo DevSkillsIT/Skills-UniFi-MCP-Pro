@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional
 
 from src.utils.request_paths import object_id
 
-from .base_manager import SiteScopedManager
+from .base_manager import SiteScopedManager, read_modify_write
 
 logger = logging.getLogger("unifi-network-mcp")
 
@@ -89,6 +89,7 @@ class QosManager(SiteScopedManager):
     # Writes
     # ------------------------------------------------------------------
 
+    @read_modify_write
     async def update_qos_rule(
         self, rule_id: str, update_data: Dict[str, Any], site: Optional[str] = None
     ) -> bool:

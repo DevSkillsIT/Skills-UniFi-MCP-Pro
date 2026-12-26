@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional
 
 from src.utils.request_paths import object_id
 
-from .base_manager import SiteScopedManager
+from .base_manager import SiteScopedManager, read_modify_write
 
 logger = logging.getLogger("unifi-network-mcp")
 
@@ -114,7 +114,7 @@ class RoutingManager(SiteScopedManager):
             static_route_nexthop: Next-hop IP address or interface.
             static_route_distance: Administrative distance.
             enabled: Whether the route starts enabled.
-            route_type: Route type accepted by the controller.
+            route_type: Kind of route, sent as `static-route_type`.
             site: Site slug or whitelisted display name.
 
         Returns:
@@ -127,7 +127,11 @@ class RoutingManager(SiteScopedManager):
             "static-route_nexthop": static_route_nexthop,
             "static-route_distance": static_route_distance,
             "enabled": enabled,
-            "type": route_type,
+            # The controller accepts only "static-route" here (api.err.InvalidPayload
+            # otherwise); the kind of route goes in its own field.
+            "type": "static-route",
+            "static-route_type": route_type,
+            "gateway_type": "default",
         }
         try:
             response = await self._request("post", "/rest/routing", payload, site=site, return_raw=True)
@@ -143,6 +147,7 @@ class RoutingManager(SiteScopedManager):
             logger.error(f"Error creating route '{name}': {e}")
             return None
 
+    @read_modify_write
     async def update_route(
         self,
         route_id: str,

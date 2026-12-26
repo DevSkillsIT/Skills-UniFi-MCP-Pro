@@ -17,7 +17,13 @@ It reads the controller rather than trusting the request, which is the only way
 to tell a silent drop from a successful write.
 """
 
-from typing import Any, Dict, Iterable, Optional
+import logging
+from typing import Any, Awaitable, Dict, Iterable, Optional
+
+from src.utils.mac import as_mac
+from src.utils.secrets import mask_if_secret
+
+logger = logging.getLogger(__name__)
 
 VERIFICATION_NOTE = (
     "The controller accepts unrecognised field names and answers rc=ok without storing them, "
@@ -38,7 +44,7 @@ def _comparable(value: Any) -> Any:
     if isinstance(value, (int, float)):
         return str(value)
     if isinstance(value, str):
-        return value
+        return as_mac(value)  # stored in lower case however it was sent
     if isinstance(value, list):
         try:
             return sorted(_comparable(v) for v in value)
@@ -47,6 +53,19 @@ def _comparable(value: Any) -> Any:
     if isinstance(value, dict):
         return {k: _comparable(v) for k, v in sorted(value.items())}
     return value
+
+
+async def read_back(reading: Awaitable[Any]) -> Any:
+    """The object after a write, or None when it cannot be read.
+
+    The write is already done by then: letting the failed read out would report
+    it as a write that failed, and the caller would send it again.
+    """
+    try:
+        return await reading
+    except Exception as e:
+        logger.warning(f"The object was written but could not be read back: {e}")
+        return None
 
 
 def verify_write(
@@ -70,12 +89,17 @@ def verify_write(
         the previous value when `before` was given. `ignored` lists the fields
         the controller is not holding. `verified` is False when the object could
         not be re-read, so a caller never reads a missing check as a pass.
+        `success` is True only when every requested field is being held.
     """
     skip = set(ignore_keys) | {"_id", "site_id"}
     if after is None:
         return {
+            "success": False,
             "verified": False,
-            "reason": "The object could not be read back, so the write could not be confirmed.",
+            "error": (
+                "The controller accepted the write, but the object could not be read back to confirm it. "
+                "Read it before sending the change again."
+            ),
             "applied": {},
             "ignored": [],
         }
@@ -87,14 +111,17 @@ def verify_write(
             continue
         stored = after.get(field)
         if _comparable(stored) == _comparable(wanted):
-            entry: Dict[str, Any] = {"value": stored}
+            entry: Dict[str, Any] = {"value": mask_if_secret(field, stored)}
             if before is not None and _comparable(before.get(field)) != _comparable(stored):
-                entry["from"] = before.get(field)
+                entry["from"] = mask_if_secret(field, before.get(field))
             applied[field] = entry
         else:
-            ignored.append({"field": field, "requested": wanted, "stored": stored})
+            ignored.append(
+                {"field": field, "requested": mask_if_secret(field, wanted), "stored": mask_if_secret(field, stored)}
+            )
 
-    result: Dict[str, Any] = {"verified": True, "applied": applied, "ignored": ignored}
+    result: Dict[str, Any] = {"success": not ignored, "verified": True, "applied": applied, "ignored": ignored}
     if ignored:
+        result["error"] = f"The controller is not holding: {', '.join(i['field'] for i in ignored)}."
         result["note"] = VERIFICATION_NOTE
     return result

@@ -12,15 +12,21 @@ from typing import Any, Dict, List, Optional
 
 from aiounifi.models.device import Device
 
+from src.utils.mac import as_mac
 from src.utils.request_paths import InvalidIdentifierError, object_id
 
 from ..exceptions import ControllerRefusedError
-from .base_manager import SiteScopedManager
+from .base_manager import SiteScopedManager, read_modify_write
+from .topology import fed_ports, link_groups, own_uplink_ports, unplaced_children
 
 logger = logging.getLogger("unifi-network-mcp")
 
 CACHE_PREFIX_DEVICES = "devices"
 SWITCH_TYPES = ("usw", "usk")
+# Port settings that cannot interrupt the link.
+LABEL_ONLY_PORT_KEYS = frozenset({"name"})
+# Settings of one port that reach others.
+MULTI_PORT_KEY_PREFIXES = ("aggregate", "lag_", "mirror_")
 
 
 class DeviceManager(SiteScopedManager):
@@ -51,11 +57,11 @@ class DeviceManager(SiteScopedManager):
         The tool documents this parameter as "MAC address or device name", so
         matching only on MAC made a documented input silently fail.
         """
-        needle = (device_mac or "").strip().lower()
-        if not needle:
+        typed = (device_mac or "").strip().lower()
+        if not typed:
             return None
         devices = await self.get_devices(site=site)
-        for attr in ("mac", "_id", "name"):
+        for attr, needle in (("mac", as_mac(typed)), ("_id", typed), ("name", typed)):
             for device in devices:
                 raw = device.raw if hasattr(device, "raw") else device
                 if str(raw.get(attr) or "").lower() == needle:
@@ -65,7 +71,7 @@ class DeviceManager(SiteScopedManager):
 
     async def _devmgr(self, command: str, device_mac: str, site: Optional[str], extra: Optional[Dict[str, Any]] = None) -> bool:
         """Send a /cmd/devmgr command and verify the controller accepted it."""
-        payload: Dict[str, Any] = {"mac": device_mac, "cmd": command}
+        payload: Dict[str, Any] = {"mac": as_mac(device_mac), "cmd": command}
         if extra:
             payload.update(extra)
         try:
@@ -117,6 +123,10 @@ class DeviceManager(SiteScopedManager):
             logger.error(f"Error renaming device {device_mac} to '{name}': {e}")
             return False
 
+    async def force_provision(self, device_mac: str, site: Optional[str] = None) -> bool:
+        """Send the stored configuration to a device again."""
+        return await self._devmgr("force-provision", device_mac, site)
+
     # --- Radios -----------------------------------------------------------
 
     # What an operator calls a band, and what the controller calls it.
@@ -163,6 +173,7 @@ class DeviceManager(SiteScopedManager):
         plain = country.get(f"channels_{radio}")
         return [c for c in plain if isinstance(c, int)] if isinstance(plain, list) else []
 
+    @read_modify_write
     async def set_radio_config(
         self,
         device_mac: str,
@@ -291,14 +302,120 @@ class DeviceManager(SiteScopedManager):
         self._require_ok(response, f"change the {band} radio of '{raw.get('name') or device_mac}'", site)
         self._connection._invalidate_cache(CACHE_PREFIX_DEVICES)
         logger.info(f"Radio {radio_code} of {device_mac} changed on {self._target_site(site)}: {changed}")
-        return {"changed": changed, "before": before, "after": after, "applied": True}
+        def holds(d: Dict[str, Any]) -> bool:
+            return any(
+                r.get("radio") == radio_code and all(r.get(k) == target.get(k) for k in ("channel", "ht", "tx_power_mode"))
+                for r in (d.get("radio_table") or [])
+            )
+
+        result = {"changed": changed, "before": before, "after": after, "applied": True}
+        if not holds(await self._settled(device_mac, site, holds)):
+            result["confirmed"] = False
+            result["note"] = (
+                "The controller accepted the change but the access point does not show it yet. "
+                "Read the device again before relying on it."
+            )
+        return result
 
     # --- Switch ports -----------------------------------------------------
 
     # A device write is visible on /stat/device only after the controller
     # refreshes it; the PUT response body does not carry the stored object. A
     # read taken immediately reports a successful write as failed.
-    WRITE_SETTLE_SECONDS = 3.0
+    WRITE_SETTLE_SECONDS = 1.0
+    WRITE_SETTLE_TRIES = 10
+
+    async def _settled(self, device_mac: str, site: Optional[str], done) -> Dict[str, Any]:
+        """Re-read the device until `done(raw)` or the tries run out; return the last read."""
+        raw: Dict[str, Any] = {}
+        for _ in range(self.WRITE_SETTLE_TRIES):
+            await asyncio.sleep(self.WRITE_SETTLE_SECONDS)
+            device = await self.get_device_details(device_mac, site=site)
+            raw = (device.raw if hasattr(device, "raw") else device) or {}
+            if done(raw):
+                break
+        return raw
+
+    async def _switch(self, device_mac: str, site: Optional[str]) -> Dict[str, Any]:
+        device = await self.get_device_details(device_mac, site=site)
+        if not device:
+            raise ValueError(f"No device matched '{device_mac}' on site {self._target_site(site)}.")
+        raw = device.raw if hasattr(device, "raw") else device
+        if not str(raw.get("type") or "").startswith(SWITCH_TYPES):
+            raise ValueError(f"Device '{raw.get('name') or device_mac}' is a {raw.get('type')}, which has no switch ports.")
+        return raw
+
+    async def port_dependents(self, switch: Dict[str, Any], port_idx: int, site: Optional[str] = None) -> Dict[str, Any]:
+        """What stops working if this port does.
+
+        Returns:
+            `is_uplink`, None when the switch does not say which port that is;
+            the names of the UniFi devices `feeds` lists behind the port; and
+            `unplaced`: devices on this switch whose port is unknown, so any port
+            may be theirs.
+        """
+        devices = [d.raw if hasattr(d, "raw") else d for d in await self.get_devices(site=site)]
+        uplinks = own_uplink_ports(switch)
+        return {
+            "is_uplink": port_idx in uplinks if uplinks else None,
+            "feeds": fed_ports(switch, devices).get(port_idx, []),
+            "unplaced": unplaced_children(switch, devices),
+        }
+
+    @staticmethod
+    def _refuse_uplink(switch: Dict[str, Any], port_idx: int, dependents: Dict[str, Any]) -> None:
+        """The switch reaches the controller through this port: a wrong change could not be undone from here."""
+        if dependents["is_uplink"] is None:
+            raise ValueError(
+                f"'{switch.get('name') or switch.get('mac')}' does not say which port is its uplink, so port {port_idx} "
+                "may be the one that keeps it reachable. Nothing was changed. Make this change on site."
+            )
+        if dependents["is_uplink"]:
+            raise ValueError(
+                f"Port {port_idx} is the uplink of '{switch.get('name') or switch.get('mac')}'. Interrupting it would cut "
+                "the switch, and everything behind it, off from the controller, with no way to undo it remotely. "
+                "Nothing was changed. Make this change on site."
+            )
+
+    @staticmethod
+    def _refuse_other_ports(switch: Dict[str, Any], port_idx: int, settings: Dict[str, Any]) -> None:
+        """A setting that moves the change to another port would pass the checks made for this one."""
+        if settings.get("port_idx", port_idx) != port_idx:
+            raise ValueError(f"port_settings names port {settings['port_idx']} but port_idx is {port_idx}. Nothing was changed.")
+        reaching = [k for k in settings if k.startswith(MULTI_PORT_KEY_PREFIXES)]
+        linked = any(port_idx in group for group in link_groups(switch))
+        if settings.get("op_mode") not in (None, "switch") or (linked and "op_mode" in settings):
+            reaching.append("op_mode")
+        if reaching:
+            raise ValueError(
+                f"{', '.join(reaching)} would change other ports too (link aggregation or mirroring), which this tool "
+                "cannot check for safety. Nothing was changed. Use the UniFi interface."
+            )
+
+    @read_modify_write
+    async def power_cycle_port(self, device_mac: str, port_idx: int, site: Optional[str] = None) -> Dict[str, Any]:
+        """Cut and restore PoE on one port, restarting whatever it powers.
+
+        Raises:
+            ValueError: The port does not exist, has no PoE to cycle, or is the switch's uplink.
+        """
+        switch = await self._switch(device_mac, site)
+        port = next((p for p in switch.get("port_table") or [] if p.get("port_idx") == port_idx), None)
+        if port is None:
+            raise ValueError(f"This switch has no port {port_idx}.")
+        if not port.get("port_poe") or port.get("poe_mode") == "off":
+            reason = "has PoE turned off" if port.get("port_poe") else "does not supply PoE"
+            raise ValueError(f"Port {port_idx} {reason}, so there is no power to cycle.")
+        dependents = await self.port_dependents(switch, port_idx, site)
+        self._refuse_uplink(switch, port_idx, dependents)
+        accepted = await self._devmgr("power-cycle", switch["mac"], site, {"port_idx": port_idx})
+        return {
+            "accepted": accepted,
+            "port_idx": port_idx,
+            "restarted": dependents["feeds"],
+            "maybe_restarted": dependents["unplaced"],
+            "was_powering": bool(port.get("poe_enable")),
+        }
 
     async def get_port_overrides(self, device_mac: str, site: Optional[str] = None) -> List[Dict[str, Any]]:
         """Per-port configuration currently overriding the switch defaults."""
@@ -308,12 +425,14 @@ class DeviceManager(SiteScopedManager):
         raw = device.raw if hasattr(device, "raw") else device
         return [o for o in (raw.get("port_overrides") or []) if isinstance(o, dict)]
 
+    @read_modify_write
     async def set_port_override(
         self,
         device_mac: str,
         port_idx: int,
         settings: Dict[str, Any],
         site: Optional[str] = None,
+        allow_connected_device: bool = False,
     ) -> Dict[str, Any]:
         """Change the configuration of one switch port.
 
@@ -321,6 +440,9 @@ class DeviceManager(SiteScopedManager):
         the existing entries are read, the one for this port is merged or
         appended, and the complete array is sent back. Sending only the changed
         port would silently clear every other port's configuration.
+
+        Beyond renaming, the switch's own uplink is never changed, and a port
+        that feeds another UniFi device only with `allow_connected_device`.
 
         Args:
             device_mac: MAC, `_id` or name of the switch.
@@ -335,23 +457,26 @@ class DeviceManager(SiteScopedManager):
             The port's configuration before and after, the fields that changed,
             and whether the controller is holding each one.
         """
-        device = await self.get_device_details(device_mac, site=site)
-        if not device:
-            raise ValueError(f"No device matched '{device_mac}' on site {self._target_site(site)}.")
-
-        raw = device.raw if hasattr(device, "raw") else device
-        device_type = str(raw.get("type") or "")
-        if not device_type.startswith(SWITCH_TYPES):
-            raise ValueError(
-                f"Device '{raw.get('name') or device_mac}' is a {device_type}, which has no switch ports."
-            )
-
+        raw = await self._switch(device_mac, site)
         ports = raw.get("port_table") or []
         valid = {p.get("port_idx") for p in ports if isinstance(p, dict)}
         if valid and port_idx not in valid:
             raise ValueError(
                 f"This switch has no port {port_idx}. It has: {sorted(v for v in valid if v is not None)}."
             )
+
+        self._refuse_other_ports(raw, port_idx, settings)
+        if set(settings) - LABEL_ONLY_PORT_KEYS - {"port_idx"}:
+            dependents = await self.port_dependents(raw, port_idx, site)
+            self._refuse_uplink(raw, port_idx, dependents)
+            at_risk = [f"feeds {', '.join(dependents['feeds'])}"] if dependents["feeds"] else []
+            if dependents["unplaced"]:
+                at_risk.append(f"may be the port of {', '.join(dependents['unplaced'])}, on this switch at an unknown port")
+            if at_risk and not allow_connected_device:
+                raise ValueError(
+                    f"Port {port_idx} {' and '.join(at_risk)}, which may go offline with this change. "
+                    "Nothing was changed. Tell the user, and repeat with allow_connected_device=true if they agree."
+                )
 
         overrides = [dict(o) for o in (raw.get("port_overrides") or []) if isinstance(o, dict)]
         target = next((o for o in overrides if o.get("port_idx") == port_idx), None)
@@ -367,10 +492,12 @@ class DeviceManager(SiteScopedManager):
         self._require_ok(response, f"configure port {port_idx} of '{raw.get('name') or device_mac}'", site)
         self._connection._invalidate_cache(CACHE_PREFIX_DEVICES)
 
-        await asyncio.sleep(self.WRITE_SETTLE_SECONDS)
-        stored = next(
-            (o for o in await self.get_port_overrides(device_mac, site=site) if o.get("port_idx") == port_idx),
-            {},
+        def port(raw: Dict[str, Any]) -> Dict[str, Any]:
+            overrides = raw.get("port_overrides") or []
+            return next((o for o in overrides if isinstance(o, dict) and o.get("port_idx") == port_idx), {})
+
+        stored = port(
+            await self._settled(device_mac, site, lambda raw: all(port(raw).get(k) == v for k, v in settings.items()))
         )
         applied = {k: stored.get(k) for k, v in settings.items() if stored.get(k) == v}
         ignored = [

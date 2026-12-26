@@ -32,7 +32,7 @@ _ROUTE_FIELD_ALIASES: Dict[str, Tuple[str, ...]] = {
     "static_route_nexthop": ("static-route_nexthop", "static_route_nexthop", "nexthop", "gateway"),
     "static_route_distance": ("static-route_distance", "static_route_distance", "distance"),
     "enabled": ("enabled",),
-    "route_type": ("type", "route_type"),
+    "route_type": ("static-route_type", "static_route_type", "route_type", "type"),
 }
 
 _ROUTE_REQUIRED = ("name", "static_route_network", "static_route_nexthop")
@@ -46,7 +46,7 @@ _ROUTE_API_FIELD = {
     "static_route_nexthop": "static-route_nexthop",
     "static_route_distance": "static-route_distance",
     "enabled": "enabled",
-    "route_type": "type",
+    "route_type": "static-route_type",
 }
 
 
@@ -62,6 +62,9 @@ def _route_kwargs(data: Dict[str, Any], for_update: bool = False) -> Dict[str, A
             continue
         for alias in aliases:
             if alias in data:
+                # On a stored route `type` is always "static-route"; the kind is elsewhere.
+                if alias == "type" and data[alias] == "static-route":
+                    continue
                 kwargs[parameter] = data[alias]
                 break
     return kwargs
@@ -429,7 +432,7 @@ async def delete_static_route(route_id: str, confirm: bool = False, site: Option
         if not current:
             return {"success": False, "error": "Static route not found"}
 
-        if not confirm and not should_auto_confirm():
+        if not confirm and not should_auto_confirm("delete"):
             return preview_response(
                 action="delete",
                 resource_type="static_route",

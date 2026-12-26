@@ -17,6 +17,7 @@ from src.exceptions import (
 from src.runtime import config, server, system_manager, vpn_manager
 from src.utils.confirmation import create_preview, preview_response, should_auto_confirm, update_preview
 from src.utils.permissions import parse_permission
+from src.utils.secrets import redact_secrets
 from src.utils.site_context import inject_site_metadata, resolve_site_context
 from src.validator_registry import UniFiValidatorRegistry
 
@@ -72,7 +73,7 @@ async def list_vpn_configs(site: Optional[str] = None) -> Dict[str, Any]:
             {
                 "success": True,
                 "count": len(configs_raw),
-                "vpn_configs": configs_raw,
+                "vpn_configs": redact_secrets(configs_raw),
             },
             site_id,
             site_name,
@@ -88,15 +89,18 @@ async def list_vpn_configs(site: Optional[str] = None) -> Dict[str, Any]:
 
 @server.tool(
     name="unifi_get_vpn_config_details",
-    description="Detalhes completos de configuração VPN UniFi Network específica — informações de túnel site-to-site, acesso remoto ou parâmetros de conectividade identificados por ID único. Use quando precisar auditar VPN específica, validar túnel ou revisar endpoints. Retorna tipo, protocolo, credenciais e settings da VPN config no controlador UniFi.",
+    description="Detalhes completos de configuração VPN UniFi Network específica — informações de túnel site-to-site, acesso remoto ou parâmetros de conectividade identificados por ID único. Use quando precisar auditar VPN específica, validar túnel ou revisar endpoints. Retorna tipo, protocolo e settings da VPN config no controlador UniFi. Senhas e chaves saem mascaradas; use reveal_secrets=true só quando o usuário pedir o segredo.",
 )
-async def get_vpn_config_details(config_id: str, site: Optional[str] = None) -> Dict[str, Any]:
+async def get_vpn_config_details(
+    config_id: str, site: Optional[str] = None, reveal_secrets: bool = False
+) -> Dict[str, Any]:
     """
     Implementation for getting VPN configuration details with multi-site support.
 
     Args:
         config_id: The _id of the VPN configuration
         site: Optional site name/slug. If None, uses current default site
+        reveal_secrets: Return passwords and keys in clear text instead of masked.
 
     Returns:
         Dict with VPN configuration details and site metadata
@@ -116,7 +120,7 @@ async def get_vpn_config_details(config_id: str, site: Optional[str] = None) -> 
             return inject_site_metadata(
                 {
                     "success": True,
-                    "vpn_config": config_raw,
+                    "vpn_config": config_raw if reveal_secrets else redact_secrets(config_raw),
                 },
                 site_id,
                 site_name,
@@ -196,7 +200,7 @@ async def create_vpn_config(
                 {
                     "success": True,
                     "config_id": result.get("_id"),
-                    "details": result,
+                    "details": redact_secrets(result),
                 },
                 site_id,
                 site_name,
@@ -306,7 +310,7 @@ async def update_vpn_config(
                     "success": True,
                     "config_id": config_id,
                     "updated_fields": list(validated_data.keys()),
-                    "details": updated,
+                    "details": redact_secrets(updated),
                 },
                 site_id,
                 site_name,
@@ -369,7 +373,7 @@ async def delete_vpn_config(config_id: str, confirm: bool = False, site: Optiona
         if not current:
             return {"success": False, "error": "VPN configuration not found"}
 
-        if not confirm and not should_auto_confirm():
+        if not confirm and not should_auto_confirm("delete"):
             return preview_response(
                 action="delete",
                 resource_type="vpn_config",

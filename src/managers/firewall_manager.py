@@ -17,7 +17,7 @@ from aiounifi.models.port_forward import PortForward
 
 from src.utils.request_paths import object_id
 
-from .base_manager import SiteScopedManager
+from .base_manager import SiteScopedManager, read_modify_write
 
 logger = logging.getLogger("unifi-network-mcp")
 
@@ -25,6 +25,40 @@ CACHE_PREFIX_FIREWALL_POLICIES = "firewall_policies"
 CACHE_PREFIX_PORT_FORWARDS = "port_forwards"
 CACHE_PREFIX_FIREWALL_ZONES = "firewall_zones"
 CACHE_PREFIX_IP_GROUPS = "ip_groups"
+
+
+# What an endpoint keeps when its target changes: the zone and the port condition.
+# The old selector (addresses, clients, networks, groups) goes, or the policy
+# would carry two contradictory ones.
+_ENDPOINT_ZONE = frozenset({"zone_id"})
+_ENDPOINT_PORT = frozenset({"port", "port_group_id", "port_matching_type", "match_opposite_ports"})
+
+
+def _changes(field: str, stored: Dict[str, Any], update: Dict[str, Any]) -> bool:
+    return field in update and str(update[field]).upper() != str(stored.get(field)).upper()
+
+
+def merge_policy_endpoint(stored: Dict[str, Any], update: Dict[str, Any]) -> Dict[str, Any]:
+    """Apply a partial `source` or `destination`. A field sent as None is removed."""
+    base = dict(stored)
+    if _changes("matching_target", stored, update) or _changes("matching_target_type", stored, update):
+        base = {k: v for k, v in base.items() if k in _ENDPOINT_ZONE | _ENDPOINT_PORT}
+    if _changes("port_matching_type", stored, update):
+        base = {k: v for k, v in base.items() if k not in _ENDPOINT_PORT}
+    return {k: v for k, v in {**base, **update}.items() if v is not None}
+
+
+def merge_policy_update(stored: Dict[str, Any], updates: Dict[str, Any]) -> Dict[str, Any]:
+    """Apply a partial update to a stored policy.
+
+    Only the endpoints merge field by field; anything else, `schedule` included,
+    is replaced by what was sent.
+    """
+    merged = {**stored, **updates}
+    for side in ("source", "destination"):
+        if isinstance(updates.get(side), dict) and isinstance(stored.get(side), dict):
+            merged[side] = merge_policy_endpoint(stored[side], updates[side])
+    return merged
 
 
 class FirewallManager(SiteScopedManager):
@@ -114,6 +148,7 @@ class FirewallManager(SiteScopedManager):
                 logger.error(f"Error getting firewall policies (site={target}): {e}", exc_info=True)
                 return []
 
+    @read_modify_write
     async def toggle_firewall_policy(self, policy_id: str, site: Optional[str] = None) -> bool:
         """Flip a firewall policy's enabled state."""
         policy_id = object_id(policy_id, "firewall policy")
@@ -142,6 +177,7 @@ class FirewallManager(SiteScopedManager):
             logger.error(f"Error toggling firewall policy {policy_id}: {e}", exc_info=True)
             return False
 
+    @read_modify_write
     async def update_firewall_policy(
         self, policy_id: str, updates: Dict[str, Any], site: Optional[str] = None
     ) -> bool:
@@ -149,7 +185,8 @@ class FirewallManager(SiteScopedManager):
 
         The batch endpoint replaces each policy with the object it is given, so
         the current policy is fetched and the changes are merged onto it;
-        sending only the changed keys would blank every field left out.
+        sending only the changed keys would blank every field left out. Nested
+        `source` and `destination` are merged field by field for the same reason.
         """
         if not updates:
             logger.warning(f"No updates provided for firewall policy {policy_id}.")
@@ -167,8 +204,7 @@ class FirewallManager(SiteScopedManager):
                 logger.error(f"Firewall policy {policy_id} carries no raw data; update aborted.")
                 return False
 
-            policy_data = policy.raw.copy()
-            policy_data.update(updates)
+            policy_data = merge_policy_update(policy.raw, updates)
 
             response = await self._request_v2(
                 "put", "/firewall-policies/batch", [policy_data], site=site, return_raw=True
@@ -263,6 +299,7 @@ class FirewallManager(SiteScopedManager):
             logger.error(f"Error getting port forward by ID {rule_id}: {e}", exc_info=True)
             return None
 
+    @read_modify_write
     async def update_port_forward(
         self, rule_id: str, updates: Dict[str, Any], site: Optional[str] = None
     ) -> bool:
@@ -305,6 +342,7 @@ class FirewallManager(SiteScopedManager):
             logger.error(f"Error updating port forward {rule_id}: {e}", exc_info=True)
             return False
 
+    @read_modify_write
     async def toggle_port_forward(self, rule_id: str, site: Optional[str] = None) -> bool:
         """Flip a port forwarding rule's enabled state."""
         rule_id = object_id(rule_id, "port forward")

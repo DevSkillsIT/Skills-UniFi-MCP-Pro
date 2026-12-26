@@ -160,7 +160,7 @@ class TestRoutingManager:
         api_request = call_args[0][0]
         assert api_request.data["static-route_distance"] == 10
         assert api_request.data["enabled"] is False
-        assert api_request.data["type"] == "nexthop-route"
+        assert api_request.data["static-route_type"] == "nexthop-route"
 
     @pytest.mark.asyncio
     async def test_create_route_invalidates_cache(self, routing_manager, mock_connection):

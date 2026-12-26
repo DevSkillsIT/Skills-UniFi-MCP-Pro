@@ -63,7 +63,7 @@ class SystemManager(SiteScopedManager):
             return info
         except Exception as e:
             logger.error(f"Error getting system info (site={target}): {e}")
-            return {}
+            raise
 
     async def get_health_check(self, site: Optional[str] = None) -> List[Dict[str, Any]]:
         """Per-subsystem health for the site (wlan, wan, lan, www, vpn)."""
@@ -78,7 +78,7 @@ class SystemManager(SiteScopedManager):
             return health
         except Exception as e:
             logger.error(f"Error getting health check (site={target}): {e}")
-            return []
+            raise
 
     # `get_network_health` is the historical name for the same endpoint; kept so
     # existing callers do not break.
@@ -178,6 +178,21 @@ class SystemManager(SiteScopedManager):
             logger.error(f"Error upgrading controller: {e}")
             return False
 
+    async def list_backups(self, site: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Automatic backups kept on the controller, newest first."""
+        rows = await self._list("post", "/cmd/backup", {"cmd": "list-backups"}, site=site)
+        backups = [
+            {
+                "created": row.get("datetime"),
+                "filename": row.get("filename"),
+                "size_mb": round((row.get("size") or 0) / 2**20, 1),
+                "version": row.get("version"),
+                "type": row.get("type"),
+            }
+            for row in rows
+        ]
+        return sorted(backups, key=lambda b: str(b["created"]), reverse=True)
+
     async def create_backup(self, filename: Optional[str] = None, site: Optional[str] = None) -> Optional[bytes]:
         """Download a configuration backup.
 
@@ -259,7 +274,7 @@ class SystemManager(SiteScopedManager):
             return settings_list
         except Exception as e:
             logger.error(f"Error getting {section} settings (site={target}): {e}")
-            return []
+            raise
 
     async def update_settings(self, section: str, settings_data: Dict[str, Any], site: Optional[str] = None) -> bool:
         """Write one settings section for the site."""
@@ -316,7 +331,7 @@ class SystemManager(SiteScopedManager):
             return result
         except Exception as e:
             logger.error(f"Error getting site settings (site={target}): {e}")
-            return {}
+            raise
 
     # ------------------------------------------------------------------
     # Sites
@@ -458,9 +473,9 @@ class SystemManager(SiteScopedManager):
             success = self._succeeded(response)
             if success:
                 logger.info(f"Site {site_id} deleted successfully.")
-                if self._connection.site == raw.get("name"):
+                if self._connection.default_site == raw.get("name"):
                     logger.warning(
-                        f"Deleted the site this connection targets ('{self._connection.site}'); switch to another."
+                        f"Deleted the site this connection targets ('{self._connection.default_site}'); switch to another."
                     )
             else:
                 logger.error(f"Site deletion refused: {(response or {}).get('meta', {}).get('msg')}")

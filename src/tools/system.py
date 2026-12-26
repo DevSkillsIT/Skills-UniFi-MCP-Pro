@@ -17,7 +17,9 @@ from src.exceptions import (
 from src.runtime import config, server, system_manager
 from src.utils.confirmation import should_auto_confirm, update_preview
 from src.utils.permissions import parse_permission
+from src.utils.secrets import mask_if_secret
 from src.utils.site_context import inject_site_metadata, resolve_site_context
+from src.utils.write_verification import read_back, verify_write
 
 logger = logging.getLogger(__name__)
 
@@ -193,24 +195,26 @@ async def restart_controller(confirm: bool = False, site: Optional[str] = None) 
 
 @server.tool(
     name="unifi_get_snmp_settings",
-    description="Configurações SNMP do site UniFi Network — estado de habilitação e community string do protocolo de monitoramento. Use quando precisar consultar SNMP configurado, verificar a community ou auditar a integração de monitoramento. Retorna os settings SNMP do site indicado no controlador UniFi.",
+    description="Configurações SNMP do site UniFi Network — estado de habilitação e community string do protocolo de monitoramento. Use quando precisar consultar SNMP configurado, verificar a community ou auditar a integração de monitoramento. Retorna os settings SNMP do site indicado no controlador UniFi. A community sai mascarada; use reveal_secrets=true só quando o usuário pedir o valor.",
 )
-async def get_snmp_settings(site: Optional[str] = None) -> Dict[str, Any]:
+async def get_snmp_settings(site: Optional[str] = None, reveal_secrets: bool = False) -> Dict[str, Any]:
     """Read the SNMP settings of the target site.
 
     Args:
         site: Site slug or display name. SNMP settings are per-site.
+        reveal_secrets: Return the community string in clear text instead of masked.
     """
     try:
         site_id, site_name, site_slug = await resolve_site_context(site, system_manager)
         settings_list = await system_manager.get_settings("snmp", site=site_slug)
         snmp_settings = settings_list[0] if settings_list else {}
+        community = snmp_settings.get("community", "")
         return inject_site_metadata(
             {
                 "success": True,
                 "snmp_settings": {
                     "enabled": snmp_settings.get("enabled", False),
-                    "community": snmp_settings.get("community", ""),
+                    "community": community if reveal_secrets else mask_if_secret("community", community),
                 },
             },
             site_id,
@@ -281,14 +285,14 @@ async def update_snmp_settings(
 
         # Read back rather than echo the request: the controller is the authority
         # on what was actually stored.
-        refreshed = await system_manager.get_settings("snmp", site=site_slug)
-        new_settings = refreshed[0] if refreshed else {}
+        refreshed = await read_back(system_manager.get_settings("snmp", site=site_slug))
+        stored = refreshed[0] if refreshed else None
         return inject_site_metadata(
             {
-                "success": True,
+                **verify_write(updates, stored),
                 "snmp_settings": {
-                    "enabled": new_settings.get("enabled", enabled),
-                    "community": new_settings.get("community", community or ""),
+                    "enabled": (stored or {}).get("enabled"),
+                    "community": mask_if_secret("community", (stored or {}).get("community")),
                 },
             },
             site_id,
@@ -299,4 +303,30 @@ async def update_snmp_settings(
         raise
     except Exception as e:
         logger.error(f"Error updating SNMP settings: {e}", exc_info=True)
+        return {"success": False, "error": str(e)}
+
+
+@server.tool(
+    name="unifi_list_backups",
+    description="Backups automáticos guardados no controlador UniFi Network — data, versão, tamanho e tipo de cada um, do mais novo para o mais antigo. Use quando precisar conferir se o backup do controlador está em dia ou antes de atualizar a versão. É do controlador inteiro, não de um site. Não cria nem baixa backup.",
+)
+async def list_backups(site: Optional[str] = None) -> Dict[str, Any]:
+    """Automatic backups kept on the controller.
+
+    Args:
+        site: Accepted for uniformity; the backups are the controller's.
+    """
+    try:
+        site_id, site_name, site_slug = await resolve_site_context(site, system_manager)
+        backups = await system_manager.list_backups(site=site_slug)
+        return {
+            "success": True,
+            "count": len(backups),
+            "newest": backups[0]["created"] if backups else None,
+            "backups": backups,
+        }
+    except (SiteNotFoundError, SiteForbiddenError, InvalidSiteParameterError):
+        raise
+    except Exception as e:
+        logger.error(f"Error listing backups: {e}", exc_info=True)
         return {"success": False, "error": str(e)}

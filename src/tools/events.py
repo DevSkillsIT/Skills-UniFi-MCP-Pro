@@ -1,22 +1,20 @@
 """
 Unifi Network MCP event and alarm tools.
 
-This module provides MCP tools to read the controller's event log and to
-archive alarms. Supports multi-site operations with optional site parameter.
+This module provides MCP tools to read the controller's event log. Archiving
+alarms lives in `alarm_archive`, because current controllers do not serve it.
 """
 
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from src.exceptions import (
     InvalidSiteParameterError,
     SiteForbiddenError,
     SiteNotFoundError,
 )
-from src.managers.event_manager import EndpointNotServedError
-from src.runtime import config, event_manager, server, system_manager
-from src.utils.confirmation import preview_response, should_auto_confirm
-from src.utils.permissions import parse_permission
+from src.managers.event_manager import EVENT_TYPE_HOURS, LOG_CATEGORIES, LOG_SEVERITIES, EndpointNotServedError
+from src.runtime import event_manager, server, system_manager
 from src.utils.site_context import inject_site_metadata, resolve_site_context
 
 logger = logging.getLogger(__name__)
@@ -24,13 +22,16 @@ logger = logging.getLogger(__name__)
 
 @server.tool(
     name="unifi_list_events",
-    description="Eventos do controlador UniFi Network — histórico de conexões de clientes, mudanças de estado de equipamentos e ocorrências do sistema dentro da janela informada. Use quando precisar auditar logs, rastrear ações de usuários ou investigar problemas de infraestrutura. Retorna lista cronológica com timestamp, tipo e descrição; filtre por prefixo com event_type (catálogo em unifi_get_event_types).",
+    description="Eventos do controlador UniFi Network — quedas e reconexões de clientes e equipamentos, troca de canal, falhas de porta, PoE e atualizações, do mais recente para o mais antigo. Use quando precisar investigar por que algo caiu, quem reconecta toda hora ou o que mudou no site. Para achar um cliente, AP ou SSID use search com o nome ou o MAC; para ver só a infraestrutura use categories=['UNIFI_DEVICES','UNIFI_ETHERNET_PORTS','POWER']. Retorna horário, tipo, severidade, mensagem, cliente e equipamento; total diz quantos existem na janela.",
 )
 async def list_events(
     within_hours: int = 24,
-    limit: int = 100,
+    limit: int = 50,
     start: int = 0,
     event_type: Optional[str] = None,
+    categories: Optional[List[str]] = None,
+    severities: Optional[List[str]] = None,
+    search: Optional[str] = None,
     site: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
@@ -38,9 +39,13 @@ async def list_events(
 
     Args:
         within_hours: How many hours back to look (default: 24)
-        limit: Maximum number of events to return (default: 100, capped at 3000)
+        limit: Maximum number of events to return (default: 50, capped at 3000)
         start: Offset for pagination (default: 0)
-        event_type: Optional event type prefix filter (e.g. 'EVT_SW_')
+        event_type: Exact event type, e.g. 'DEVICE_UNREACHABLE' (see unifi_get_event_types)
+        categories: CLIENT_DEVICES, UNIFI_DEVICES, UNIFI_ETHERNET_PORTS, POWER, SECURITY,
+            INTERNET_AND_WAN, SOFTWARE_UPDATES, VPN or AUDIT. Default: all but AUDIT
+        severities: LOW, MEDIUM, HIGH or VERY_HIGH. Default: all
+        search: Text in the event: a client, device or SSID name, or a MAC
         site: Optional site name/slug. If None, uses current default site
 
     Returns:
@@ -55,25 +60,25 @@ async def list_events(
         # Resolve site context and get metadata
         site_id, site_name, site_slug = await resolve_site_context(site, system_manager)
 
-        events = await event_manager.get_events(
+        read = await event_manager.read_events(
             within=within_hours,
             limit=limit,
             start=start,
             event_type=event_type,
+            categories=categories,
+            severities=severities,
+            search=search,
             site=site_slug,
         )
 
         return inject_site_metadata(
             {
                 "success": True,
-                "count": len(events),
-                "filters": {
-                    "within_hours": within_hours,
-                    "limit": limit,
-                    "start": start,
-                    "event_type": event_type,
-                },
-                "events": events,
+                "count": len(read["rows"]),
+                "total": read["total"],
+                "within_hours": within_hours,
+                "start": start,
+                "events": read["rows"],
             },
             site_id,
             site_name,
@@ -92,19 +97,21 @@ async def list_events(
 
 @server.tool(
     name="unifi_list_alarms",
-    description="Alarmes do controlador UniFi Network — notificações críticas, avisos de segurança e falhas de conectividade que ainda não foram arquivadas. Use quando precisar monitorar a saúde da rede, identificar equipamentos com falha ou revisar avisos pendentes. Retorna lista com severidade, mensagem e timestamp; include_archived=true acrescenta os alarmes já arquivados no controlador UniFi.",
+    description="Alarmes do controlador UniFi Network — ocorrências de severidade alta e muito alta do site, como equipamento fora do ar e falha de segurança, nos últimos 30 dias. Use quando precisar saber o que é grave antes de olhar o histórico completo em unifi_list_events. Retorna horário, severidade, mensagem e equipamento; include_archived só tem efeito em controladores antigos, porque o log atual não guarda estado de arquivado.",
 )
 async def list_alarms(
     include_archived: bool = False,
-    limit: int = 100,
+    limit: int = 50,
+    within_hours: int = 720,
     site: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Implementation for listing alarms with multi-site support.
 
     Args:
-        include_archived: Include alarms already archived (default: False)
-        limit: Maximum number of alarms to return (default: 100)
+        include_archived: Include alarms already archived; older controllers only (default: False)
+        limit: Maximum number of alarms to return (default: 50)
+        within_hours: How many hours back to look (default: 720, 30 days)
         site: Optional site name/slug. If None, uses current default site
 
     Returns:
@@ -119,18 +126,17 @@ async def list_alarms(
         # Resolve site context and get metadata
         site_id, site_name, site_slug = await resolve_site_context(site, system_manager)
 
-        alarms = await event_manager.get_alarms(
-            archived=include_archived,
-            limit=limit,
-            site=site_slug,
+        read = await event_manager.read_alarms(
+            within=within_hours, limit=limit, archived=include_archived, site=site_slug
         )
 
         return inject_site_metadata(
             {
                 "success": True,
-                "count": len(alarms),
-                "include_archived": include_archived,
-                "alarms": alarms,
+                "count": len(read["rows"]),
+                "total": read["total"],
+                "within_hours": within_hours,
+                "alarms": read["rows"],
             },
             site_id,
             site_name,
@@ -149,175 +155,41 @@ async def list_alarms(
 
 @server.tool(
     name="unifi_get_event_types",
-    description="Prefixos de tipo de evento reconhecidos pelo UniFi Network — catálogo das categorias de ocorrência (switch, access point, gateway, IPS, admin) aceitas como filtro. Use antes de filtrar o log, quando precisar descobrir qual prefixo corresponde à categoria desejada. Retorna a lista de prefixos com descrição, prontos para o parâmetro event_type de unifi_list_events.",
+    description="Tipos de evento registrados no site UniFi Network nos últimos 7 dias — nome exato, categoria, severidade e quantidade de cada um, do mais frequente para o menos. Use antes de filtrar o log com event_type em unifi_list_events, ou para ter um panorama do que mais acontece no site. Conta os 1000 eventos mais recentes; se events_total for maior, um tipo raro pode ficar de fora. Retorna também as categorias e severidades aceitas como filtro.",
 )
-async def get_event_types() -> Dict[str, Any]:
+async def get_event_types(site: Optional[str] = None) -> Dict[str, Any]:
     """
-    Implementation for listing the known event type prefixes.
+    Implementation for listing the event types a site logs.
+
+    Args:
+        site: Optional site name/slug. If None, uses current default site
 
     Returns:
-        Dict with the event type prefixes and how to use them
-
-    Note: The catalogue is static and identical on every site, so this tool
-    takes no site parameter.
+        Dict with the event types seen, how often, and the filters available
     """
     try:
-        prefixes = event_manager.get_event_type_prefixes()
-
-        return {
-            "success": True,
-            "count": len(prefixes),
-            "event_types": prefixes,
-            "usage": "Use the prefix value in the event_type parameter of unifi_list_events",
-        }
+        site_id, site_name, site_slug = await resolve_site_context(site, system_manager)
+        seen = await event_manager.event_types(site=site_slug)
+        return inject_site_metadata(
+            {
+                "success": True,
+                "count": len(seen["types"]),
+                "within_hours": EVENT_TYPE_HOURS,
+                "events_read": seen["read"],
+                "events_total": seen["total"],
+                "event_types": seen["types"],
+                "categories": LOG_CATEGORIES,
+                "severities": list(LOG_SEVERITIES),
+            },
+            site_id,
+            site_name,
+            site_slug,
+        )
+    except (SiteNotFoundError, SiteForbiddenError, InvalidSiteParameterError):
+        raise
+    except EndpointNotServedError as e:
+        logger.warning(f"Event log unavailable on this controller: {e.message}")
+        return inject_site_metadata(e.to_dict(), site_id, site_name, site_slug)
     except Exception as e:
         logger.error(f"Error getting event types: {e}", exc_info=True)
-        return {"success": False, "error": str(e)}
-
-
-@server.tool(
-    name="unifi_archive_alarm",
-    description="Arquivamento de alarme específico do UniFi Network via ID — marca a notificação como resolvida e a retira do painel de alarmes ativos, com confirmação obrigatória. Use quando precisar baixar um aviso já tratado ou limpar alarme resolvido. Executa o comando de arquivamento no controlador UniFi e confirma que o próprio controlador aceitou a operação.",
-    permission_category="events",
-    permission_action="update",
-)
-async def archive_alarm(alarm_id: str, confirm: bool = False, site: Optional[str] = None) -> Dict[str, Any]:
-    """
-    Implementation for archiving one alarm with multi-site support.
-
-    Args:
-        alarm_id: The _id of the alarm to archive
-        confirm: Must be set to True to execute
-        site: Optional site name/slug. If None, uses current default site
-
-    Returns:
-        Dict with operation result and site metadata
-
-    Raises:
-        SiteNotFoundError: Site not found in controller
-        SiteForbiddenError: Access to site denied by whitelist
-        InvalidSiteParameterError: Site parameter validation failed
-    """
-    if not parse_permission(config.permissions, "event", "update"):
-        logger.warning(f"Permission denied for archiving alarm ({alarm_id}).")
-        return {"success": False, "error": "Permission denied to archive alarms."}
-
-    if not alarm_id:
-        return {"success": False, "error": "alarm_id is required"}
-
-    if not confirm and not should_auto_confirm():
-        # The current state is deliberately left empty: reading the alarm back
-        # would cost a second call on a path this controller may not serve.
-        return preview_response(
-            action="archive",
-            resource_type="alarm",
-            resource_id=alarm_id,
-            current_state={},
-            proposed_changes={"archived": True},
-            warnings=["The alarm leaves the active panel; the underlying event is not deleted."],
-        )
-
-    try:
-        # Resolve site context and get metadata
-        site_id, site_name, site_slug = await resolve_site_context(site, system_manager)
-
-        success = await event_manager.archive_alarm(alarm_id, site=site_slug)
-        if success:
-            return inject_site_metadata(
-                {
-                    "success": True,
-                    "message": f"Alarm {alarm_id} archived successfully",
-                },
-                site_id,
-                site_name,
-                site_slug,
-            )
-        return inject_site_metadata(
-            {
-                "success": False,
-                "error": f"Failed to archive alarm {alarm_id}",
-            },
-            site_id,
-            site_name,
-            site_slug,
-        )
-    except (SiteNotFoundError, SiteForbiddenError, InvalidSiteParameterError) as e:
-        logger.warning(f"Site parameter validation error: {e.message}")
-        raise
-    except EndpointNotServedError as e:
-        logger.warning(f"Alarm archiving unavailable on this controller: {e.message}")
-        return inject_site_metadata(e.to_dict(), site_id, site_name, site_slug)
-    except Exception as e:
-        logger.error(f"Error archiving alarm {alarm_id}: {e}", exc_info=True)
-        return {"success": False, "error": str(e)}
-
-
-@server.tool(
-    name="unifi_archive_all_alarms",
-    description="Arquivamento em lote de todos os alarmes ativos do UniFi Network — marca cada notificação pendente do site como resolvida, com confirmação obrigatória. Use quando precisar zerar o painel depois de tratar uma ocorrência que gerou muitos avisos. Executa o arquivamento em massa no controlador UniFi e confirma que o próprio controlador aceitou a operação.",
-    permission_category="events",
-    permission_action="update",
-)
-async def archive_all_alarms(confirm: bool = False, site: Optional[str] = None) -> Dict[str, Any]:
-    """
-    Implementation for archiving every active alarm with multi-site support.
-
-    Args:
-        confirm: Must be set to True to execute
-        site: Optional site name/slug. If None, uses current default site
-
-    Returns:
-        Dict with operation result and site metadata
-
-    Raises:
-        SiteNotFoundError: Site not found in controller
-        SiteForbiddenError: Access to site denied by whitelist
-        InvalidSiteParameterError: Site parameter validation failed
-    """
-    if not parse_permission(config.permissions, "event", "update"):
-        logger.warning("Permission denied for archiving all alarms.")
-        return {"success": False, "error": "Permission denied to archive alarms."}
-
-    if not confirm and not should_auto_confirm():
-        return preview_response(
-            action="archive",
-            resource_type="alarm",
-            resource_id="all-active-alarms",
-            current_state={},
-            proposed_changes={"archived": True},
-            warnings=["Every active alarm on the site leaves the panel at once."],
-        )
-
-    try:
-        # Resolve site context and get metadata
-        site_id, site_name, site_slug = await resolve_site_context(site, system_manager)
-
-        success = await event_manager.archive_all_alarms(site=site_slug)
-        if success:
-            return inject_site_metadata(
-                {
-                    "success": True,
-                    "message": "All active alarms archived successfully",
-                },
-                site_id,
-                site_name,
-                site_slug,
-            )
-        return inject_site_metadata(
-            {
-                "success": False,
-                "error": "Failed to archive all alarms",
-            },
-            site_id,
-            site_name,
-            site_slug,
-        )
-    except (SiteNotFoundError, SiteForbiddenError, InvalidSiteParameterError) as e:
-        logger.warning(f"Site parameter validation error: {e.message}")
-        raise
-    except EndpointNotServedError as e:
-        logger.warning(f"Alarm archiving unavailable on this controller: {e.message}")
-        return inject_site_metadata(e.to_dict(), site_id, site_name, site_slug)
-    except Exception as e:
-        logger.error(f"Error archiving all alarms: {e}", exc_info=True)
         return {"success": False, "error": str(e)}

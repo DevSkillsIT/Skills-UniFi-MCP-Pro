@@ -335,7 +335,7 @@ async def delete_traffic_route(route_id: str, confirm: bool = False, site: Optio
         if not current:
             return {"success": False, "error": "Traffic route not found"}
 
-        if not confirm and not should_auto_confirm():
+        if not confirm and not should_auto_confirm("delete"):
             return create_preview(
                 resource_type="traffic_route",
                 resource_id=route_id,

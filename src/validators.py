@@ -6,6 +6,26 @@ from jsonschema import ValidationError, validate
 logger = logging.getLogger("unifi-network-mcp")
 
 
+def describe_error(e: ValidationError) -> str:
+    """Say what is wrong without quoting the submitted value.
+
+    jsonschema's own message embeds the value, which may be a passphrase or an
+    SNMP community on its way to a transcript and to the log.
+    """
+    field = ".".join(str(p) for p in e.absolute_path)
+    if e.validator in ("required", "additionalProperties", "dependentRequired"):
+        message = e.message  # names fields only
+    elif e.validator in ("anyOf", "oneOf", "allOf", "not", "if"):
+        message = "does not match any accepted form"
+    elif e.validator == "type":
+        message = f"must be of type {e.validator_value}"
+    elif e.validator == "enum":
+        message = f"must be one of {e.validator_value}"
+    else:
+        message = f"must satisfy {e.validator}={e.validator_value}"
+    return f"'{field}' {message}" if field else message
+
+
 class ResourceValidator:
     """Base validator for UniFi Network resource creation."""
 
@@ -30,8 +50,9 @@ class ResourceValidator:
 
             return True, None, params
         except ValidationError as e:
-            logger.error(f"{self.resource_name} validation error: {e.message}")
-            return False, f"{self.resource_name} validation error: {e.message}", None
+            message = f"{self.resource_name} validation error: {describe_error(e)}"
+            logger.error(message)
+            return False, message, None
         except Exception as e:
             logger.error(
                 f"Unexpected error validating {self.resource_name}: {str(e)}",

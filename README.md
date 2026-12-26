@@ -519,14 +519,14 @@ The server merges settings from **environment variables**, an optional `.env` fi
 | `UNIFI_PASSWORD` | Admin password |
 | `UNIFI_PORT` | HTTPS port (default `443`) |
 | `UNIFI_SITE` | Site name (default `default`) |
-| `UNIFI_VERIFY_SSL` | Set to `false` if using self-signed certs |
+| `UNIFI_VERIFY_SSL` | Set to `false` if using self-signed certs. Accepts `true`/`false`, `on`/`off`, `yes`/`no`, `1`/`0`; anything else is refused at startup |
 | `UNIFI_CONTROLLER_TYPE` | Controller API path type: `auto` (detect), `proxy` (UniFi OS), `direct` (standalone). Default `auto` |
 | `UNIFI_MCP_HTTP_ENABLED` | Set `true` to serve the Streamable HTTP endpoint alongside stdio (default `false`) |
 | `UNIFI_MCP_HTTP_HOST` | Bind address for the HTTP endpoint (default `0.0.0.0`) |
 | `UNIFI_MCP_HTTP_PORT` | Port for the HTTP endpoint (default `3000`) |
 | `UNIFI_MCP_HTTP_PATH` | Path the Streamable HTTP endpoint is served on (default `/mcp`) |
 | `UNIFI_MCP_BEARER_TOKEN` | Bearer token required on every HTTP request. When unset, the endpoint accepts unauthenticated requests and says so loudly at startup. `/health` never requires the token |
-| `UNIFI_AUTO_CONFIRM` | Set `true` to skip the preview step for reversible mutating operations. Ideal for workflow automation (n8n, Make, Zapier). Default `false`. Does not cover `reboot`, `restart`, `upgrade`, `adopt`, `restore` or `set_radio`, which always require `confirm=true` |
+| `UNIFI_AUTO_CONFIRM` | Set `true` to skip the preview step for reversible mutating operations. Ideal for workflow automation (n8n, Make, Zapier). Default `false`. Does not cover `reboot`, `restart`, `upgrade`, `adopt`, `restore`, `set_radio`, `power_cycle_port`, `force_provision`, `delete`, `revoke`, `block` or `unauthorize`, which always require `confirm=true` |
 | `UNIFI_TOOL_REGISTRATION_MODE` | Tool loading mode: `lazy` (default), `eager`, or `meta_only`. See [Context Optimization](#context-optimization) |
 | `UNIFI_ENABLED_CATEGORIES` | Comma-separated list of tool categories to load (eager mode). See table below |
 | `UNIFI_ENABLED_TOOLS` | Comma-separated list of specific tool names to register (eager mode) |
@@ -540,14 +540,15 @@ When using eager mode with category filtering, these are the valid category name
 | `clients` | Client listing, blocking, guest auth, fixed IP | `unifi_list_clients`, `unifi_block_client` |
 | `config` | Site settings | `unifi_get_site_settings` |
 | `devices` | Device listing and device actions | `unifi_list_devices`, `unifi_manage_device` |
-| `events` | Events and alarms | `unifi_list_events`, `unifi_list_alarms` |
+| `events` | Event log and alarms (reads) | `unifi_list_events`, `unifi_list_alarms` |
+| `alarm_archive` | Archiving alarms. Leave it off on current controllers: UniFi Network 10.5.67 answers 404 for it, and its log has no archived state | `unifi_archive_alarm`, `unifi_archive_all_alarms` |
 | `firewall` | Firewall policies, zones, IP groups | `unifi_list_firewall_policies`, `unifi_create_firewall_policy` |
 | `hotspot` | Vouchers for guest network | `unifi_list_vouchers`, `unifi_create_voucher` |
-| `network` | Network/VLAN and WLAN management | `unifi_list_networks`, `unifi_create_network` |
+| `network` | Network/VLAN and WLAN management, AP groups, port profiles | `unifi_list_networks`, `unifi_list_ap_groups` |
 | `port_forwards` | Port forwarding rules | `unifi_list_port_forwards` |
 | `qos` | QoS/traffic shaping rules | `unifi_list_qos_rules`, `unifi_create_qos_rule` |
 | `routing` | Static routes (V1 API) | `unifi_list_static_routes`, `unifi_create_static_route` |
-| `stats` | Statistics and metrics | `unifi_get_client_stats`, `unifi_get_device_stats` |
+| `stats` | Statistics, client sessions, Wi-Fi anomalies | `unifi_get_client_stats`, `unifi_list_client_sessions` |
 | `system` | System info, status, sites, SNMP | `unifi_get_system_info`, `unifi_list_sites` |
 | `traffic_routes` | Policy-based routing (V2 API) | `unifi_list_traffic_routes` |
 | `usergroups` | Bandwidth profiles/user groups | `unifi_list_user_groups`, `unifi_create_user_group` |
@@ -747,6 +748,14 @@ python devtools/dev_console.py
 
 These tools will give any LLM or agent configured to use them full access to your UniFi Network Controller. While this can be very useful for analysis and configuration of your network, there is potential for abuse if not configured correctly. The tools are built directly on the UniFi Network Controller API, so they can operate with similar functionality to the UniFi web interface. Review `src/config/config.yaml` and the permission variables below before pointing an agent at a production controller: the shipped configuration allows create and update across every category, and restricting them is done with **environment variables**.
 
+### Secrets in tool output
+
+Wi-Fi passphrases, VPN keys, SNMP communities and similar fields are masked (`***REDACTED***`) in every response. `unifi_get_wlan_details`, `unifi_get_network_details`, `unifi_get_vpn_config_details`, `unifi_get_snmp_settings` and `unifi_get_site_settings` return the real value with `reveal_secrets=true`. A write that carries the mask back is refused, so an object read with masked secrets cannot overwrite the stored one.
+
+### Rejected logins
+
+After the controller rejects a login, no new attempt is made for 60 seconds, doubling up to 15 minutes on repeated rejections, so a wrong password does not lock the account. The error tells how long is left. An unreachable controller is retried as before.
+
 ### Permission System 🔐
 
 The server gates every mutating tool behind a category and an action, checked when the tool is registered. A tool whose permission is denied is never registered with the MCP server, so an agent cannot call it at all.
@@ -876,7 +885,15 @@ See [docs/permissions.md](docs/permissions.md) for complete documentation includ
 * `unifi_get_device_details`
 * `unifi_manage_device`
 
-`unifi_manage_device` takes a `mac_address` and an `action`: `reboot`, `adopt`, `rename`, `locate`, `upgrade` or `set_radio`. Each of those requires `confirm=true` explicitly, whatever `UNIFI_AUTO_CONFIRM` is set to.
+`unifi_manage_device` takes a `mac_address` (or the device name) and an `action`: `reboot`, `adopt`, `rename`, `locate`, `upgrade`, `force_provision`, `set_radio`, `set_port` or `power_cycle_port`. All but `rename`, `locate` and `set_port` require `confirm=true` explicitly, whatever `UNIFI_AUTO_CONFIRM` is set to.
+
+Switch ports have a safety rule, because a wrong change on a remote site cannot be undone from here:
+
+* The switch's own uplink is never changed, only renamed. Every member of an aggregated uplink counts, and a switch that does not say which port is its uplink is refused.
+* A port that feeds another UniFi device, or may be the one an unlocated device is on, needs `allow_connected_device=true`, to be set only after the user was told what may go offline.
+* Settings that reach other ports (link aggregation, mirroring) are refused; use the UniFi interface.
+
+`unifi_list_devices` says where each device is plugged in (`connected_to`), and `unifi_get_device_details` says what each switch port feeds (`feeds`).
 
 ### Clients
 
@@ -896,9 +913,10 @@ See [docs/permissions.md](docs/permissions.md) for complete documentation includ
 
 * `unifi_list_events`
 * `unifi_list_alarms`
-* `unifi_archive_alarm`
-* `unifi_archive_all_alarms`
 * `unifi_get_event_types`
+* `unifi_archive_alarm`, `unifi_archive_all_alarms` (category `alarm_archive`, older controllers only)
+
+Events come from the V2 log (`/system-log`); the older endpoints are used only when the controller lacks it. How far back the log goes is the controller's choice: client events are often kept for about a day.
 
 ### Routing (Static Routes)
 

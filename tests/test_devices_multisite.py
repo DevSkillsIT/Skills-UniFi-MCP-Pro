@@ -118,7 +118,9 @@ class TestManageDevice:
     def test_every_documented_action_is_accepted(self):
         from src.tools.devices import DEVICE_ACTIONS
 
-        assert DEVICE_ACTIONS == {"reboot", "adopt", "rename", "locate", "upgrade", "set_radio", "set_port"}
+        assert DEVICE_ACTIONS == {
+            "reboot", "adopt", "rename", "locate", "upgrade", "set_radio", "set_port", "power_cycle_port", "force_provision",
+        }
 
     def test_each_action_states_its_consequence(self):
         """A confirmation prompt without a consequence is not a decision."""
@@ -138,7 +140,7 @@ class TestManageDevice:
         """UNIFI_AUTO_CONFIRM covers convenience, not consequences."""
         from src.utils.confirmation import ALWAYS_CONFIRM_ACTIONS
 
-        for action in ("reboot", "adopt", "upgrade", "set_radio"):
+        for action in ("reboot", "adopt", "upgrade", "set_radio", "power_cycle_port", "force_provision"):
             assert action in ALWAYS_CONFIRM_ACTIONS
 
     def test_reversible_actions_may_be_auto_confirmed(self):

@@ -8,6 +8,8 @@ import time
 from functools import wraps
 from typing import Any, Dict
 
+from src.utils.secrets import REDACTED, redact_secrets
+
 _logger = logging.getLogger("unifi-network-mcp.diagnostics")
 
 
@@ -65,33 +67,11 @@ def diagnostics_enabled() -> bool:
     return bool(_diag_cfg().get("enabled", False))
 
 
-_REDACT_KEYS = {
-    "password",
-    "x_password",
-    "x_passphrase",
-    "passphrase",
-    "token",
-    "authorization",
-    "auth",
-    "cookie",
-}
-
-
-def _redact_value(key: str, value: Any) -> Any:
-    if key.lower() in _REDACT_KEYS:
-        return "***REDACTED***"
-    return value
-
-
 def _redact(obj: Any) -> Any:
     try:
-        if isinstance(obj, dict):
-            return {k: _redact(v) if k.lower() not in _REDACT_KEYS else "***REDACTED***" for k, v in obj.items()}
-        if isinstance(obj, (list, tuple)):
-            return [_redact(v) for v in obj]
-        return obj
+        return redact_secrets(obj)
     except Exception:
-        return obj
+        return REDACTED
 
 
 def _truncate(text: str, limit: int) -> str:

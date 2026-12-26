@@ -20,7 +20,7 @@ class TestUsergroupManager:
     def mock_connection(self):
         """Create a mock ConnectionManager."""
         conn = MagicMock()
-        conn.site = "default"
+        conn.site = conn.default_site = "default"
         conn.request = AsyncMock()
         conn.get_cached = MagicMock(return_value=None)
         conn._update_cache = MagicMock()
